@@ -1,4 +1,4 @@
-from collections import Counter
+from collections import Counter, defaultdict
 
 from .config import Config
 from .gates import write_gate
@@ -45,6 +45,22 @@ def budget_pairs(config, store, candidates):
                              longer["generated_token_ids"][:shorter["generated_token_count"]] == shorter["generated_token_ids"]
                          )))
     return sorted(rows, key=lambda r: (r["problem_id"], r["rollout_index"]))
+
+
+def matched_cohort_counts(pairs, rollout_count):
+    by_problem = defaultdict(list)
+    for row in pairs:
+        by_problem[row["problem_id"]].append(row)
+    keys = ("baseline_status", "longer_status")
+    groups = [rows for rows in by_problem.values() if len(rows) == rollout_count
+              and all(row[key] not in MISSING for row in rows for key in keys)]
+    counts = []
+    for key in keys:
+        all_failed = [rows for rows in groups if all(r[key] != "CORRECT" for r in rows)]
+        counts.append(dict(budget="earlier" if key == "baseline_status" else "longer",
+                           matched_problems=len(groups), all_failed_problems=len(all_failed),
+                           primary_completed_incorrect=sum(r[key] == "INCORRECT" for rows in all_failed for r in rows)))
+    return counts
 
 
 def assess(config, store):

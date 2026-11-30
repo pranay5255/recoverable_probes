@@ -64,7 +64,7 @@ def test_budget_comparison_requires_matching_development_rollouts(tmp_path):
     import pytest
 
     from lrr.config import Config
-    from lrr.pilot import budget_pairs
+    from lrr.pilot import budget_pairs, matched_cohort_counts
     from lrr.storage import Store
 
     short_config = Config.load(Path("configs/pilot.yaml"))
@@ -79,5 +79,9 @@ def test_budget_comparison_requires_matching_development_rollouts(tmp_path):
     pair, = budget_pairs(long_config, long, [longer])
     assert (pair["baseline_status"], pair["longer_status"]) == ("TRUNCATED", "INCORRECT")
     assert pair["baseline_tokens_reproduced"]
+    assert matched_cohort_counts([pair], 1) == [
+        dict(budget="earlier", matched_problems=1, all_failed_problems=1, primary_completed_incorrect=0),
+        dict(budget="longer", matched_problems=1, all_failed_problems=1, primary_completed_incorrect=1),
+    ]
     with pytest.raises(ValueError, match="unmatched development rollout"):
         budget_pairs(long_config, long, [{**longer, "seed": 43}])

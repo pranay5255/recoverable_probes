@@ -18,7 +18,7 @@ from .config import PROMPT
 from .evaluation import reliability_data
 from .gates import gate_path, write_gate
 from .metrics import metrics
-from .pilot import budget_pairs, records
+from .pilot import budget_pairs, matched_cohort_counts, records
 from .storage import file_digest
 from .telemetry import local_peak_bytes, packages
 
@@ -320,6 +320,8 @@ def report(config, store):
             f"The longer-budget rollout reproduced the entire earlier token sequence in "
             f"{sum(row['baseline_tokens_reproduced'] for row in pairs)} of {len(pairs)} pairs.\n\n"
             + table([dict(earlier_status=a, longer_status=b, paired_rollouts=n) for (a, b), n in sorted(transitions.items())])
+            + "\n\nMatched cohort counts use problems with all four verified outcomes at both budgets.\n\n"
+            + table(matched_cohort_counts(pairs, config.rollouts))
         )
     reliability_results = evaluation.get("reliability")
     if reliability_results is None:
