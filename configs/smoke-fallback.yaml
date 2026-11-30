@@ -1,0 +1,10 @@
+profile: smoke
+model: Qwen/Qwen3-1.7B
+model_revision: 70d244cc86ccca08cf5af4e1e306ecf908b1ad5e
+fixed_checkpoints: [32, 64, 128]
+max_new_tokens: 192
+continuations: 2
+sampler: batched
+gpu_usd_hour: 2.50
+deviations:
+  - "Infrastructure qualification for the development fallback while the 4B pilots measure usable failures. Keep all fallback artifacts in a separate run."

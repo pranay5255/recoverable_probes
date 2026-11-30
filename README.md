@@ -44,6 +44,8 @@ G5 records failure frequency, truncation, grading integrity, and compute estimat
 
 When the 4,096-token pilot exceeds the truncation threshold, use `configs/pilot-8192.yaml` and a separate run ID for the development comparison. It preserves the training problems, per-rollout seeds, and sampler. For `lrr-pilot-8192`, the report reads the recorded baseline reference and exports matched rollout outcomes to `plot_data/development_budget_pairs.csv`. Compare the observed truncation rate and number of valid completed failures before selecting the full-run generation budget. G5 evaluates the measured rate unless the configuration explicitly records a `truncation_mitigation` with its empirical support.
 
+The pinned Qwen3-1.7B fallback has a separate infrastructure profile. Qualify it with `lrr smoke --config configs/smoke-fallback.yaml --run-id lrr-fallback-smoke`. If the development pilot shows insufficient usable failures, evaluate the fallback in its own development run and use `--smoke-run lrr-fallback-smoke` when preparing that run. Model choice uses only development results, and activation and probe artifacts stay separate by model.
+
 ## Full experiment
 
 Review `artifacts/lrr-pilot/pilot_summary.json` and the pilot report before approving the full budget. Run `lrr prepare` with the full config, a new run ID, `--smoke-run`, and the reviewed `--pilot-run`. Record the approved limits using `--approve-full --approved-gpu-hours <hours> --approved-generated-tokens <tokens>`. The full orchestrator requires the recorded approval and a passing G5. The current implementation generates fresh full-run shards.
