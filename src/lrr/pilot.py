@@ -40,7 +40,10 @@ def budget_pairs(config, store, candidates):
             raise ValueError("Budget comparison encountered an unmatched development rollout")
         rows.append(dict(problem_id=key[0], rollout_index=key[1], seed=longer["seed"],
                          baseline_status=shorter["verification_status"], longer_status=longer["verification_status"],
-                         baseline_tokens=shorter["generated_token_count"], longer_tokens=longer["generated_token_count"]))
+                         baseline_tokens=shorter["generated_token_count"], longer_tokens=longer["generated_token_count"],
+                         baseline_tokens_reproduced=(
+                             longer["generated_token_ids"][:shorter["generated_token_count"]] == shorter["generated_token_ids"]
+                         )))
     return sorted(rows, key=lambda r: (r["problem_id"], r["rollout_index"]))
 
 

@@ -73,10 +73,11 @@ def test_budget_comparison_requires_matching_development_rollouts(tmp_path):
     long.json("development_truncation_evidence.json", dict(source_run=short.run_id,
               source_config_hash=short.config_hash, earlier_budget=4096, comparison_budget=8192))
     rollout = dict(problem_id="problem", rollout_index=0, seed=42, split="train", prompt_token_ids=[1, 2],
-                   verification_status="TRUNCATED", generated_token_count=4096)
+                   verification_status="TRUNCATED", generated_token_count=3, generated_token_ids=[3, 4, 5])
     short.parquet("rollouts/shard_test.parquet", [rollout])
-    longer = {**rollout, "verification_status": "INCORRECT", "generated_token_count": 4200}
+    longer = {**rollout, "verification_status": "INCORRECT", "generated_token_count": 4, "generated_token_ids": [3, 4, 5, 6]}
     pair, = budget_pairs(long_config, long, [longer])
     assert (pair["baseline_status"], pair["longer_status"]) == ("TRUNCATED", "INCORRECT")
+    assert pair["baseline_tokens_reproduced"]
     with pytest.raises(ValueError, match="unmatched development rollout"):
         budget_pairs(long_config, long, [{**longer, "seed": 43}])

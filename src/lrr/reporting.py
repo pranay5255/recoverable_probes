@@ -13,6 +13,7 @@ from jinja2 import BaseLoader, Environment, select_autoescape
 from markdown_it import MarkdownIt
 
 from .bootstrap import reliability as reliability_summary
+from .cohorts import select
 from .config import PROMPT
 from .evaluation import reliability_data
 from .gates import gate_path, write_gate
@@ -225,7 +226,10 @@ def report(config, store):
     arch = store.read("model_architecture.json") if store.complete("model_architecture.json") else {}
     problems = {r["problem_id"]: r for r in store.read("problems.parquet")}
     rollouts = {r["rollout_id"]: r for r in store.shards("rollouts")}
-    groups = store.read("groups.parquet") if store.complete("groups.parquet") else []
+    if store.complete("groups.parquet") and store.complete("cohort.parquet"):
+        groups, cohort_rows = store.read("groups.parquet"), store.read("cohort.parquet")
+    else:
+        cohort_rows, groups = select(rollouts.values(), config.rollouts, smoke=config.profile == "smoke")
     model_metrics = store.read("metrics.parquet") if store.complete("metrics.parquet") else []
     roll = csv(store, "rollouts", [{**{k: r[k] for k in ("split", "problem_id", "reward", "verification_status",
                                                          "generated_token_count")},
@@ -290,7 +294,6 @@ def report(config, store):
     actual = store.read("billed_cost.json") if store.complete("billed_cost.json") else None
     support = evaluation.get("support", {})
     status_counts = Counter(r["verification_status"] for r in rollouts.values())
-    cohort_rows = store.read("cohort.parquet") if store.complete("cohort.parquet") else []
     cohort_exclusions = Counter(r["verification_status"] for r in cohort_rows if r["cohort"] is None)
     group_counts = Counter(g["successes"] if g["complete"] else "incomplete" for g in groups)
     prefix_counts = Counter((r["checkpoint_type"], r["checkpoint_value"], r["eligibility_status"], r["cohort"])
@@ -313,7 +316,9 @@ def report(config, store):
             "\n\n### Development token-budget comparison\n\n"
             f"{len(pairs)} of {evidence['planned_earlier_rollouts']} planned rollout pairs have completed shards for both budgets. "
             f"Pairs share the training problem, prompt, rollout index, and seed. "
-            f"These observations compare {evidence['earlier_budget']} and {evidence['comparison_budget']} token caps.\n\n"
+            f"These observations compare {evidence['earlier_budget']} and {evidence['comparison_budget']} token caps. "
+            f"The longer-budget rollout reproduced the entire earlier token sequence in "
+            f"{sum(row['baseline_tokens_reproduced'] for row in pairs)} of {len(pairs)} pairs.\n\n"
             + table([dict(earlier_status=a, longer_status=b, paired_rollouts=n) for (a, b), n in sorted(transitions.items())])
         )
     reliability_results = evaluation.get("reliability")
