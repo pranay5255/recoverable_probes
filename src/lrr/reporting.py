@@ -304,8 +304,13 @@ def report(config, store):
     elif store.complete("gpu_infrastructure.json"):
         runtime_versions.update(store.read("gpu_infrastructure.json")["packages"])
     pilot = store.read("pilot_summary.json") if store.complete("pilot_summary.json") else {}
-    grouped_pilot = store.read("pilot_grouped_cv.json")["grouped_cv"] if store.complete("pilot_grouped_cv.json") else []
-    pilot_cv = [{**{k: r[k] for k in ("variant", "layer", "checkpoint")}, **r["continuation_weighted"]} for r in grouped_pilot]
+    grouped_pilot = store.read("pilot_grouped_cv.json") if store.complete("pilot_grouped_cv.json") else {}
+    pilot_cv = [{**{k: r[k] for k in ("variant", "layer", "checkpoint")}, **r["continuation_weighted"]}
+                for r in grouped_pilot.get("grouped_cv", [])]
+    pilot_gate = store.read(gate_path(5)) if store.complete(gate_path(5)) else {}
+    pilot_failures = [{"criterion": name.replace("_", " "), "expected": str(item["expected"]),
+                       "observed": str(item["observed"])} for name, item in pilot_gate.get("checks", {}).items()
+                      if not item["passed"]]
     budget_comparison = ""
     if store.complete("development_truncation_evidence.json"):
         evidence = store.read("development_truncation_evidence.json")
@@ -360,7 +365,10 @@ def report(config, store):
         + table(variants) + "\n\n" + table(comparisons)
         + "\n\n### Problem-weighted metrics\n\n" + table(weights)
         + "\n\n### Validation-selected P3 layers and checkpoints\n\n" + table(layers)
-        + ("\n\n### Exploratory pilot grouped cross-validation\n\n" + table(pilot_cv) if pilot else "")
+        + ("\n\n### Exploratory pilot grouped cross-validation\n\n"
+           + (table(pilot_cv) if pilot_cv else
+              f"The eligible problem count at checkpoint 256 was {grouped_pilot['problems']}. "
+              "Grouped cross-validation requires at least three.") if grouped_pilot else "")
         + "\n\n" + images(PRIMARY_FIGURES[7:])
         + "\n\nCross-target exploratory metrics " + str(evaluation.get("cross_target", {})),
         "## E. Qualitative trajectories\n\n" + qualitative(store, problems, rollouts),
@@ -380,7 +388,10 @@ def report(config, store):
            + ("The decision supports designing a controlled causal steering study." if decision == "GO"
               else "The current evidence does not meet the criteria for a causal steering study.")
            if evaluation else
-           "**INCONCLUSIVE**. Held-out evaluation is pending. The current run provides no held-out evidence about "
+           "**INCONCLUSIVE**. "
+           + ("Pilot feasibility gate G5 failed. The observed values and acceptance criteria are below.\n\n"
+              + table(pilot_failures) + "\n\n" if pilot_failures else "")
+           + "Held-out evaluation is pending. The current run provides no held-out evidence about "
            "decodability, gains over baseline, trajectory specificity, layer or depth effects, or inference allocation.")
         + "\n\nFinite K, mathematical grading, all-failed cohort selection, and model- and dataset-specific coverage limit generalization. "
           "Offline allocation is observational and the measured effects alone do not establish causality."
