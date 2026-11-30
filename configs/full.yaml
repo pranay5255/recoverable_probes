@@ -1,0 +1,4 @@
+profile: full
+sampler: batched
+max_concurrency: 4
+gpu_usd_hour: 2.50

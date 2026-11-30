@@ -1,0 +1,81 @@
+# Latent reasoning recoverability
+
+LRR-001 measures whether a linear probe of a student model's residual stream can predict recovery from an incomplete math trajectory. The primary comparison is P3 against B7 on held-out all-failed MATH-500 problems. Both use confidence features and the question representation. P3 additionally uses the reasoning-prefix residual. See [SPEC.md](SPEC.md) for the hypotheses, gates, and decision criteria.
+
+## Setup
+
+Use Linux x86-64, Python 3.11, uv, an authenticated Modal workspace, and the HF CLI. Qwen3-4B and MATH-500 are public. Set `LRR_HF_SECRET` to the name of a Modal secret containing `HF_TOKEN` only if the remote container needs authenticated Hub access.
+
+```bash
+uv python install 3.11
+uv sync --locked --extra cpu-model
+uv run --locked --extra cpu-model pytest -q -p no:cacheprovider
+uv run --locked lrr doctor --config configs/smoke.yaml --run-id lrr-batched-smoke
+```
+
+The CPU-only model extra runs the small tracing and sampling tests. Local orchestration does not load the student weights. Modal builds the CUDA environment directly from `uv.lock` and caches the pinned checkpoint on `lrr-model-cache`. Per-run artifacts live under `artifacts/<run-id>` and in `lrr-experiment-data`.
+
+## Smoke and pilot
+
+```bash
+hf download HuggingFaceH4/MATH-500 test.jsonl \
+  --repo-type dataset --revision 6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be \
+  --local-dir /tmp/lrr-math500
+
+uv run --locked lrr prepare --config configs/smoke.yaml --run-id lrr-batched-smoke \
+  --source /tmp/lrr-math500/test.jsonl
+uv run --locked lrr smoke --config configs/smoke.yaml --run-id lrr-batched-smoke \
+  --max-gpu-hours 1 --max-generated-tokens 100000 --max-concurrency 1
+uv run --locked lrr validate --config configs/smoke.yaml --run-id lrr-batched-smoke
+```
+
+Smoke uses five training problems, 192 generated tokens per original rollout, and two continuations per eligible prefix. It includes truncated and correct originals to exercise the activation and regeneration stages. Smoke data is excluded from probe fitting and evidence decisions.
+
+Once G0–G4 pass, prepare the separate pilot namespace. The pilot uses 100 training problems and measures feasibility in G5. The budget in the command below is an example. Apply the agreed limits to any empirical run.
+
+```bash
+uv run --locked lrr prepare --config configs/pilot.yaml --run-id lrr-pilot \
+  --source /tmp/lrr-math500/test.jsonl --smoke-run lrr-batched-smoke
+uv run --locked lrr resume --config configs/pilot.yaml --run-id lrr-pilot \
+  --max-gpu-hours 12 --max-generated-tokens 20000000 --max-concurrency 2
+```
+
+G5 records failure frequency, truncation, grading integrity, and compute estimates. The grouped pilot probe analysis uses C=0.01, checkpoint 256, and the middle layer, chosen before pilot outcomes. The BF16 residual checks require cosine similarity at least 0.999 and relative numerical error at most 0.03. Activation extraction uses a separate forward pass per eligible prefix and stores only the requested vector at every layer and the final prompt vectors. The smoke permits validating the causal equivalence of earlier positions without enabling multi-checkpoint extraction.
+
+## Full experiment
+
+Review `artifacts/lrr-pilot/pilot_summary.json` and the pilot report before approving the full budget. Run `lrr prepare` with the full config, a new run ID, `--smoke-run`, and the reviewed `--pilot-run`. Record the approved limits using `--approve-full --approved-gpu-hours <hours> --approved-generated-tokens <tokens>`. The full orchestrator requires the recorded approval and a passing G5. The current implementation generates fresh full-run shards.
+
+Run the stages using the same `--config` and `--run-id` each time.
+
+1. `lrr generate`
+2. `lrr select-cohort`
+3. `lrr extract`
+4. `lrr regenerate`
+5. `lrr label`
+6. `lrr train-probes`
+7. `lrr evaluate`
+8. `lrr report --publish-artifacts`
+
+Pass the approved `--max-gpu-hours`, `--max-generated-tokens`, and `--max-concurrency` to GPU commands. Token and wall-time limits are cumulative within a run. Check `lrr status` and `lrr validate` before restarting. Completed shards with matching checksums are reused, including those recovered from the Modal volume when running with `--resume`. Local `--dry-run` estimates stage size without starting a Modal app.
+
+The corresponding native Modal CLI entrypoints are below. Each invocation starts an app with persistent worker containers and the stage enforces its prerequisites.
+
+```bash
+uv run --locked modal run modal_app.py::smoke --config configs/smoke.yaml --run-id lrr-batched-smoke
+uv run --locked modal run modal_app.py::generate --config configs/pilot.yaml --run-id lrr-pilot
+uv run --locked modal run modal_app.py::extract --config configs/pilot.yaml --run-id lrr-pilot
+uv run --locked modal run modal_app.py::regenerate --config configs/pilot.yaml --run-id lrr-pilot
+```
+
+The first entrypoint exercises CUDA initialization, a fresh cache reader, rollout sampling, activation tracing, and continuation generation. The other entrypoints execute their respective remote work independently. Reports can be rebuilt with `lrr report` from stored artifacts, including `predictions.parquet`, `metrics.parquet`, and the exported `plot_data/` CSV files.
+
+## Analysis choices and limitations
+
+- For throughput, batched generation uses one deterministically seeded Torch generator per sequence. It applies the pinned Transformers temperature, top-k, and top-p transformations and independently samples each transformed distribution. Changing sampler requires a distinct smoke qualification and run configuration.
+- The primary analysis fits binomial logistic regression with train-only scaling. Selection uses validation only. The frozen manifest fixes P3 and the matched B7 comparison, negative controls, and support thresholds before test scoring. Relative checkpoints and the all-incorrect cohort are exploratory.
+- The evidence gate operationalizes adequate support as at least 20 all-failed held-out problems, at least five problems per outcome class, and at least 20 usable within-problem pairs across 10 problems. The GO criterion also requires within-problem ranking at least 0.55, at least 0.02 improvement over B7, and a clustered interval above zero.
+- The K=32 reliability extension uses a deterministic sample of up to 30 eligible development prefixes. Fewer eligible examples limit interpretation and are visible in the artifact. No-answer and generated-length outcomes count as zero observations, while grading or infrastructure errors are tracked as missing.
+- The inference-allocation replay respects actual generated lengths and applies a common token budget. Activation prefill and probe execution are reported separately. The original-prompt comparison uses fresh independently seeded samples collected in the full profile.
+- GPU cost estimates use the configured A100-80GB rate and exclude CPU, memory, and idle billing. Billed values can be supplied separately in `billed_cost.json` with a completion marker. [Modal pricing](https://modal.com/pricing)
+- Known ambiguous grading cases include multi-part answers, units, unparseable reference notation, and ambiguous intervals. The verifier selects the final box or an explicit final-answer line and records unresolved parser or comparison errors. It does not adjudicate ambiguous natural-language answers.
