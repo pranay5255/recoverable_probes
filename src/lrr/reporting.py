@@ -366,7 +366,8 @@ def report(config, store):
           "Offline allocation is observational and the measured effects alone do not establish causality."
         + (f"\n\nThe pilot observed {pilot['all_failed_problems']} all-failed problems, {pilot['primary_prefixes']} primary "
            f"prefixes, {pilot['successes']} recovered continuations, and a {pilot['truncation_rate']:.1%} rollout truncation rate. "
-           f"The pilot projected ${pilot['projected_full_gpu_usd']:.2f} in full-run GPU charges from five times the pilot estimate."
+           f"The pilot projected ${pilot['projected_full_gpu_usd']:.2f} in full-run GPU charges, scaling the core workload "
+           "by problem count and accounting separately for reliability and allocation."
            if pilot else ""),
     ]
     markdown = "\n\n".join(sections) + "\n"

@@ -19,20 +19,29 @@ def assess(config, store):
     groups, labels = store.read("groups.parquet"), store.read("labels.parquet")
     prefixes = {p["prefix_id"]: p for p in store.read("prefix_index.parquet")}
     pilots = [row for row in labels if prefixes[row["prefix_id"]]["cohort"] == "primary"]
-    rollout_rows, continuation_rows = list(store.shards("rollouts")), list(store.shards("continuations"))
-    status = Counter(r["verification_status"] for r in rollout_rows)
-    cont_status = Counter(r["verification_status"] for r in continuation_rows)
-    n = len(rollout_rows)
+    status = Counter(r["verification_status"] for r in store.shards("rollouts"))
+    cont_status = Counter()
+    comparison_errors = 0
+    for stage in ("continuations", "reliability"):
+        for row in store.shards(stage):
+            cont_status[row["verification_status"]] += 1
+            comparison_errors += bool(row["comparison_error"])
+    n = status.total()
     successes = sum(r["recovery_s"] for r in pilots)
     observations = sum(r["recovery_n"] for r in pilots)
     failed = sum(group["all_failed"] for group in groups)
     truncation = status["TRUNCATED"] / n if n else 1
     all_missing = sum(status[key] + cont_status[key] for key in MISSING)
-    all_missing += sum(bool(r["comparison_error"]) for r in continuation_rows)
+    all_missing += comparison_errors
     gpu = records(store)
     seconds = sum(r["wall_seconds"] for r in gpu)
     generation_seconds = sum(r["generation_seconds"] for r in gpu)
     estimate = sum(r["estimated_usd"] for r in gpu)
+    reliability_estimate = sum(r["estimated_usd"] for r in gpu if r["stage"] == "reliability")
+    rollout_estimate = sum(r["estimated_usd"] for r in gpu if r["stage"] == "rollouts")
+    # Full runs scale the core workload by problem count. The reliability sample remains fixed and
+    # the allocation experiment adds eight original-prompt rollouts per projected all-failed test problem.
+    additional_rollout_estimate = 2 * rollout_estimate * failed / len(groups) if groups else 0
     memory = max((r["peak_reserved"] for r in gpu), default=0)
     local_ram = local_peak_bytes()
     for path in store.root.glob("orchestration/*.json"):
@@ -48,7 +57,8 @@ def assess(config, store):
                   rollout_statuses=dict(status), continuation_statuses=dict(cont_status), unresolved_errors=all_missing,
                   throughput=sum(r["generated_tokens"] for r in gpu) / generation_seconds if generation_seconds else None,
                   gpu_hours=seconds / 3600, peak_reserved_gpu_bytes=memory, estimated_pilot_gpu_usd=estimate,
-                  projected_full_gpu_usd=5 * estimate, local_peak_bytes=local_ram)
+                  projected_full_gpu_usd=5 * (estimate - reliability_estimate) + reliability_estimate
+                  + additional_rollout_estimate, local_peak_bytes=local_ram)
     store.json("pilot_summary.json", result, replace=True)
     return write_gate(store, 5, {
         "pilot_workload": (len(groups) == 100 and n == 400, {"problems": 100, "rollouts": 400}, [len(groups), n]),

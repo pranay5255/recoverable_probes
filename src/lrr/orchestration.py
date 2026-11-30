@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tomllib
 from collections import Counter
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from itertools import chain
 from pathlib import Path
 from time import monotonic, time_ns
@@ -183,7 +184,14 @@ class Budget:
         return fn.spawn(*args)
 
     def result(self, call):
-        return call.get(timeout=max(0.01, self.remaining()))
+        from modal.exception import ConnectionError
+
+        for attempt in range(3):
+            try:
+                return call.get(timeout=max(0.01, self.remaining()))
+            except ConnectionError:
+                if attempt == 2 or self.remaining() <= 0:
+                    raise
 
 
 def dispatch(action, config, store, student, budget):
@@ -193,29 +201,37 @@ def dispatch(action, config, store, student, budget):
     if todo and budget.tokens < min(bound for _, _, bound in todo):
         raise RuntimeError(f"Configured token limit cannot cover one {action} shard")
     print({**summarize_budget(action, todo), "skipped": len(work) - len(todo)}, flush=True)
-    while todo:
-        queue = []
-        reserved = 0
+    pending, reserved, next_job = {}, 0, 0
+    with ThreadPoolExecutor(max_workers=budget.concurrency) as pool:
         try:
-            for identifier, payload, bound in todo[:budget.concurrency]:
-                if reserved + bound > budget.tokens:
-                    break
-                queue.append((identifier, budget.spawn(student.shard, store.run_id, action, identifier, payload)))
-                reserved += bound
-            if not queue:
-                raise RuntimeError(f"Configured token limit exhausted during {action}")
-            for identifier, call in queue:
-                shards, metrics = budget.result(call)
-                budget.tokens -= metrics["generated_tokens"]
-                for path, data in shards.items():
-                    receive(store, path, data)
-            todo = todo[len(queue):]
+            while next_job < len(todo) or pending:
+                while next_job < len(todo) and len(pending) < budget.concurrency:
+                    identifier, payload, bound = todo[next_job]
+                    if reserved + bound > budget.tokens:
+                        break
+                    call = budget.spawn(student.shard, store.run_id, action, identifier, payload)
+                    pending[pool.submit(budget.result, call)] = identifier, call, bound
+                    reserved += bound
+                    next_job += 1
+                if not pending:
+                    raise RuntimeError(f"Configured token limit exhausted during {action}")
+                done, _ = wait(pending, timeout=max(0.01, budget.remaining()), return_when=FIRST_COMPLETED)
+                if not done:
+                    raise TimeoutError(f"Configured GPU-hour limit exhausted during {action}")
+                for future in done:
+                    shards, metrics = future.result()
+                    for path, data in shards.items():
+                        receive(store, path, data)
+                    _, _, bound = pending.pop(future)
+                    reserved -= bound
+                    budget.tokens -= metrics["generated_tokens"]
         except BaseException as exc:
-            for _, call in queue:
-                call.cancel()
             failure = store.root / "failures" / f"{action}_{time_ns()}.json"
-            atomic_json(failure, dict(stage=action, error=type(exc).__name__, pending=[i for i, _ in queue],
-                                      call_ids=[call.object_id for _, call in queue]))
+            unresolved = list(pending.values())
+            atomic_json(failure, dict(stage=action, error=type(exc).__name__, pending=[i for i, _, _ in unresolved],
+                                      call_ids=[call.object_id for _, call, _ in unresolved]))
+            for _, call, _ in unresolved:
+                call.cancel()
             raise
     if action == "prefixes":
         rows = list(store.shards(action))
