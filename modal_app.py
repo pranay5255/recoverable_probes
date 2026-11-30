@@ -89,7 +89,7 @@ class Student:
     def shard(self, run_id, stage, shard_id, payload):
         from lrr.activations import extract_rollout
         from lrr.continuations import continuation_request, regenerate
-        from lrr.generation import generate_group, original, rollout_request
+        from lrr.generation import generate_group_with_retry, original, rollout_request
         from lrr.prefixes import exact_tokens
         from lrr.storage import Store, sidecar
         from lrr.telemetry import gpu_record
@@ -115,13 +115,16 @@ class Student:
             return completed_shards()
 
         generated, prefill, retries, generation_seconds = 0, 0, 0, 0.0
+        retry_token_bound = 0
 
         def samples(indices, seeds, ids, token_budget, record):
-            nonlocal generated, prefill, retries, generation_seconds
+            nonlocal generated, prefill, retries, generation_seconds, retry_token_bound
             output = []
             for offset in range(0, len(seeds), 8):
                 batch_indices, batch_seeds = indices[offset:offset + 8], seeds[offset:offset + 8]
-                raw = generate_group(config, self.model, self.tokenizer, ids, token_budget, batch_seeds)
+                raw, repeated = generate_group_with_retry(config, self.model, self.tokenizer, ids, token_budget, batch_seeds)
+                retries += repeated
+                retry_token_bound += repeated * token_budget * len(batch_seeds)
                 prefill += len(ids) * len(raw)
                 for index, candidate in zip(batch_indices, raw, strict=True):
                     tokens, _, duration = candidate
@@ -179,6 +182,7 @@ class Student:
             store.parquet(data, rows)
         self.torch.cuda.synchronize()
         metrics = gpu_record(config, start, self.load_seconds, generated, prefill, retries, generation_seconds)
+        metrics["budget_charge_generated_tokens"] = generated + retry_token_bound
         # Model initialization is charged once per process.
         metrics["wall_seconds"] += self.load_seconds
         metrics["estimated_usd"] += self.load_seconds / 3600 * config.gpu_usd_hour

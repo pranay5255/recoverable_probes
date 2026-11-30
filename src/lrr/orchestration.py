@@ -170,7 +170,7 @@ class Budget:
             raise ValueError("GPU-hour limit must be positive and token limit nonnegative")
         previous_seconds = sum(r["wall_seconds"] for r in previous)
         self.seconds = max_gpu_hours * 3600 - previous_seconds
-        self.tokens = max_generated_tokens - sum(r["generated_tokens"] for r in previous)
+        self.tokens = max_generated_tokens - sum(r.get("budget_charge_generated_tokens", r["generated_tokens"]) for r in previous)
         self.concurrency = concurrency
         self.started = monotonic()
 
@@ -224,7 +224,7 @@ def dispatch(action, config, store, student, budget):
                         receive(store, path, data)
                     _, _, bound = pending.pop(future)
                     reserved -= bound
-                    budget.tokens -= metrics["generated_tokens"]
+                    budget.tokens -= metrics.get("budget_charge_generated_tokens", metrics["generated_tokens"])
         except BaseException as exc:
             failure = store.root / "failures" / f"{action}_{time_ns()}.json"
             unresolved = list(pending.values())

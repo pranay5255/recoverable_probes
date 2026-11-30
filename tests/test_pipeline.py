@@ -36,7 +36,7 @@ def test_dispatch_refills_available_worker(tmp_path, monkeypatch):
         def get(self, timeout):
             if self.object_id == "slow":
                 assert third_started.wait(min(timeout, 2))
-            return {self.object_id: b"receipt"}, {"generated_tokens": 3}
+            return {self.object_id: b"receipt"}, {"generated_tokens": 3, "budget_charge_generated_tokens": 4}
 
         def cancel(self):
             third_started.set()
@@ -55,7 +55,7 @@ def test_dispatch_refills_available_worker(tmp_path, monkeypatch):
     orchestration.dispatch("rollouts", None, store, student, budget)
     assert received[0] == "fast"
     assert sorted(received) == sorted(planned)
-    assert budget.tokens == 41
+    assert budget.tokens == 38
 
 
 def test_budget_comparison_requires_matching_development_rollouts(tmp_path):

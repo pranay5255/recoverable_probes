@@ -42,3 +42,29 @@ def test_batched_sampler_reproducible_and_independent():
     assert first[0] == sample([42, 44])[0]
     assert first[0] != first[1]
     assert all(0 < len(tokens) <= 8 for tokens, _ in first)
+
+
+def test_cuda_oom_repeats_the_same_seeded_batch_once(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+
+    torch = pytest.importorskip("torch")
+    from lrr import generation
+
+    calls = []
+    stale_cache_dropped = []
+    model = SimpleNamespace(device=torch.device("cuda"))
+
+    def generate(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise torch.OutOfMemoryError("controlled allocation failure")
+        return [([24], "eos", 0.1)]
+
+    monkeypatch.setattr(generation, "generate_group", generate)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: stale_cache_dropped.append(True))
+    result, retries = generation.generate_group_with_retry(None, model, None, [1], 2, [42])
+    assert retries == 1 and stale_cache_dropped == [True]
+    assert calls[0] == calls[1]
+    assert result == [([24], "eos", 0.1)]

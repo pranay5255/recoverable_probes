@@ -121,3 +121,16 @@ def generate_group(config, model, tokenizer, input_ids, budget, seeds):
     if config.sampler == "batched":
         return batched_generate(model, tokenizer, input_ids, budget, seeds, config.sampling)
     return [generate(model, tokenizer, input_ids, budget, seed, config.sampling) for seed in seeds]
+
+
+def generate_group_with_retry(config, model, tokenizer, input_ids, budget, seeds):
+    import torch
+
+    try:
+        return generate_group(config, model, tokenizer, input_ids, budget, seeds), 0
+    except torch.OutOfMemoryError:
+        if model.device.type != "cuda":
+            raise
+    # The failed call's traceback no longer holds allocations when the cache is emptied.
+    torch.cuda.empty_cache()
+    return generate_group(config, model, tokenizer, input_ids, budget, seeds), 1
