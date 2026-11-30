@@ -1,0 +1,9 @@
+profile: pilot
+model: Qwen/Qwen3-1.7B
+model_revision: 70d244cc86ccca08cf5af4e1e306ecf908b1ad5e
+max_new_tokens: 8192
+max_concurrency: 1
+sampler: batched
+gpu_usd_hour: 2.50
+deviations:
+  - "Separate 1.7B development experiment at the matched 8192-token budget. At launch the 4B pilots had zero valid completed incorrect primary rollouts across 53 and 16 saved problems respectively."
