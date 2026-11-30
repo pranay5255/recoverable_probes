@@ -12,6 +12,7 @@ import seaborn as sns
 from jinja2 import BaseLoader, Environment, select_autoescape
 from markdown_it import MarkdownIt
 
+from .bootstrap import reliability as reliability_summary
 from .config import PROMPT
 from .evaluation import reliability_data
 from .gates import gate_path, write_gate
@@ -245,7 +246,8 @@ def report(config, store):
     manifest = store.read("analysis_manifest.json") if store.complete("analysis_manifest.json") else {}
     telemetry = records(store)
     gpu_hours = sum(r["wall_seconds"] for r in telemetry) / 3600
-    storage = sum(p.stat().st_size for p in store.root.rglob("*") if p.is_file())
+    storage = sum(p.stat().st_size for p in store.root.rglob("*")
+                  if p.is_file() and p.name.startswith("shard_") and not p.name.endswith(".meta.json"))
     estimated = sum(r["estimated_usd"] for r in telemetry)
     local_peak = max(local_peak_bytes(), evaluation.get("local_peak_bytes", 0))
     decision = evaluation.get("decision", "INCONCLUSIVE")
@@ -291,6 +293,16 @@ def report(config, store):
     prefix_counts = Counter((r["checkpoint_type"], r["checkpoint_value"], r["eligibility_status"], r["cohort"])
                             for r in prefixes)
     runtime_versions = packages(["modal", "numpy", "scipy", "scikit-learn", "datasets", "math-verify", "pyarrow"])
+    if store.complete("qualification.json"):
+        runtime_versions.update(store.read("qualification.json")["packages"])
+    elif store.complete("gpu_infrastructure.json"):
+        runtime_versions.update(store.read("gpu_infrastructure.json")["packages"])
+    pilot = store.read("pilot_summary.json") if store.complete("pilot_summary.json") else {}
+    grouped_pilot = store.read("pilot_grouped_cv.json")["grouped_cv"] if store.complete("pilot_grouped_cv.json") else []
+    pilot_cv = [{**{k: r[k] for k in ("variant", "layer", "checkpoint")}, **r["continuation_weighted"]} for r in grouped_pilot]
+    reliability_results = evaluation.get("reliability")
+    if reliability_results is None:
+        reliability_results = reliability_summary(reliability_data(store), config.seed, config.bootstrap_iterations)
     sections = [
         "# LRR-001 · Latent reasoning recoverability",
         f"**Decision · {decision}**  \nRun `{store.run_id}` · profile `{config.profile}`",
@@ -316,7 +328,7 @@ def report(config, store):
         "## C. Prefix outcomes\n\n"
         "Observed fractions estimate per-continuation probabilities from finite samples. A zero count leaves uncertainty about recovery.\n\n"
         + table(joint) + "\n\n"
-        + f"K=8 versus K=32 reliability, including problem-clustered confidence intervals {evaluation.get('reliability', {})}.\n\n"
+        + f"K=8 versus K=32 reliability, including problem-clustered confidence intervals {reliability_results}.\n\n"
         + images(PRIMARY_FIGURES[1:7]),
         "## D. Linear probes\n\n"
         "The primary comparison is P3 versus B7 at the P3 checkpoint and layer selected on validation. "
@@ -324,6 +336,7 @@ def report(config, store):
         + table(variants) + "\n\n" + table(comparisons)
         + "\n\n### Problem-weighted metrics\n\n" + table(weights)
         + "\n\n### Validation-selected P3 layers and checkpoints\n\n" + table(layers)
+        + ("\n\n### Exploratory pilot grouped cross-validation\n\n" + table(pilot_cv) if pilot else "")
         + "\n\n" + images(PRIMARY_FIGURES[7:])
         + "\n\nCross-target exploratory metrics " + str(evaluation.get("cross_target", {})),
         "## E. Qualitative trajectories\n\n" + qualitative(store, problems, rollouts),
@@ -346,7 +359,11 @@ def report(config, store):
            "**INCONCLUSIVE**. Held-out evaluation is pending. The current run provides no held-out evidence about "
            "decodability, gains over baseline, trajectory specificity, layer or depth effects, or inference allocation.")
         + "\n\nFinite K, mathematical grading, all-failed cohort selection, and model- and dataset-specific coverage limit generalization. "
-          "Offline allocation is observational and the measured effects alone do not establish causality.",
+          "Offline allocation is observational and the measured effects alone do not establish causality."
+        + (f"\n\nThe pilot observed {pilot['all_failed_problems']} all-failed problems, {pilot['primary_prefixes']} primary "
+           f"prefixes, {pilot['successes']} recovered continuations, and a {pilot['truncation_rate']:.1%} rollout truncation rate. "
+           f"The pilot projected ${pilot['projected_full_gpu_usd']:.2f} in full-run GPU charges from five times the pilot estimate."
+           if pilot else ""),
     ]
     markdown = "\n\n".join(sections) + "\n"
     store.save("report.md", lambda p: p.write_text(markdown), replace=True)

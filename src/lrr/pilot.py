@@ -35,6 +35,9 @@ def assess(config, store):
     estimate = sum(r["estimated_usd"] for r in gpu)
     memory = max((r["peak_reserved"] for r in gpu), default=0)
     local_ram = local_peak_bytes()
+    for path in store.root.glob("orchestration/*.json"):
+        if not path.name.endswith(".meta.json"):
+            local_ram = max(local_ram, store.read(path.relative_to(store.root).as_posix())["local_peak_bytes"])
     if store.complete("pilot_grouped_cv.json"):
         local_ram = max(local_ram, store.read("pilot_grouped_cv.json")["local_peak_bytes"])
     result = dict(problems=len(groups), rollouts=n, student_accuracy=status["CORRECT"] / n if n else None,

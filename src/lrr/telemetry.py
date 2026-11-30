@@ -2,6 +2,8 @@ import resource
 from importlib.metadata import version
 from time import perf_counter
 
+CREDENTIAL_PATTERN = r"(?i)(?:\bhf_[a-z0-9]{24,}\b|\b(?:MODAL_TOKEN_SECRET|HF_TOKEN)\s*[:=]\s*[^\s<>]{24,})"
+
 
 def packages(names):
     return {name: version(name) for name in names}

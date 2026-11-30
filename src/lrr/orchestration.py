@@ -20,7 +20,7 @@ from .generation import rollout_request
 from .labels import construct
 from .prefixes import exact_tokens, prefixes
 from .storage import Store, atomic_json, digest, file_digest, sidecar, temporary
-from .telemetry import local_peak_bytes, packages
+from .telemetry import CREDENTIAL_PATTERN, local_peak_bytes, packages
 from .verifier import MISSING
 
 
@@ -231,8 +231,7 @@ def g0(config, store, student, volume, restart, budget, app_id):
     lock_match = all((name, value) in versions for name, value in live["packages"].items())
     logs = subprocess.run([sys.executable, "-m", "modal", "app", "logs", app_id, "--tail", "500"],
                           capture_output=True, text=True, timeout=30)
-    credential_pattern = r"(?i)(?:\bhf_[a-z0-9]{24,}\b|\b(?:MODAL_TOKEN_SECRET|HF_TOKEN)\s*[:=]\s*[^\s<>]{24,})"
-    credentials_found = bool(re.search(credential_pattern, logs.stdout + logs.stderr))
+    credentials_found = bool(re.search(CREDENTIAL_PATTERN, logs.stdout + logs.stderr))
     log_check = dict(app_id=app_id, log_cli_exit=logs.returncode, lines=len(logs.stdout.splitlines()),
                      credential_pattern_found=credentials_found)
     return write_gate(store, 0, {
@@ -386,5 +385,9 @@ def run_gpu(action, config_path, run_id, dry_run, max_gpu_hours, max_generated_t
                 dispatch("reliability", config, store, student, budget)
                 if config.profile == "full":
                     dispatch("allocation_rollouts", config, store, student, budget)
+        peak = local_peak_bytes()
+        local_record = f"orchestration/{action}.json"
+        peak = max(peak, store.read(local_record)["local_peak_bytes"]) if store.complete(local_record) else peak
+        store.json(local_record, {"local_peak_bytes": peak}, replace=True)
         upload_local(volume, store)
-        print({"run_id": run_id, "local_peak_bytes": local_peak_bytes()}, flush=True)
+        print({"run_id": run_id, "local_peak_bytes": peak}, flush=True)

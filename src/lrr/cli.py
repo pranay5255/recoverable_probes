@@ -1,7 +1,9 @@
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
+from time import time_ns
 from typing import Annotated
 
 import typer
@@ -12,7 +14,7 @@ from .gates import gate_path, require, verify_dataset
 from .orchestration import label as construct_labels
 from .orchestration import root_path, run_gpu, select_cohort as choose_cohort, upload_local
 from .storage import Store, file_digest, read_json
-from .telemetry import local_peak_bytes, packages
+from .telemetry import CREDENTIAL_PATTERN, local_peak_bytes, packages
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 ConfigPath = Annotated[Path, typer.Option("--config", exists=True, dir_okay=False)]
@@ -67,9 +69,18 @@ def gpu(action, config, run_id, dry_run, max_gpu_hours, max_generated_tokens, ma
             "--max-generated-tokens", str(max_generated_tokens), "--max-concurrency", str(max_concurrency)]
     if resume:
         argv.append("--resume")
-    result = subprocess.run(argv)
-    if result.returncode:
-        raise typer.Exit(result.returncode)
+    _, store = context(config, run_id)
+    log = store.root / "logs" / f"{action}_{time_ns()}.log"
+    log.parent.mkdir(exist_ok=True)
+    with log.open("w", buffering=1) as stream, subprocess.Popen(
+        argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+    ) as process:
+        for line in process.stdout:
+            line = re.sub(CREDENTIAL_PATTERN, "[redacted credential]", line)
+            stream.write(line)
+            typer.echo(line, nl=False)
+        if process.wait():
+            raise typer.Exit(process.returncode)
 
 
 @app.command()
@@ -78,7 +89,7 @@ def doctor(config: ConfigPath, run_id: RunID):
     versions = packages(["lrr", "modal", "datasets", "huggingface-hub", "math-verify", "pyarrow"])
     cli = {}
     for name, command in [("modal_cli", [sys.executable, "-m", "modal", "profile", "current"]),
-                          ("hf_cli", ["hf", "version"]), ("uv_lock", ["uv", "lock", "--check"])]:
+                          ("hf_cli", ["hf", "auth", "whoami"]), ("uv_lock", ["uv", "lock", "--check"])]:
         try:
             cli[name] = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                        timeout=30).returncode == 0
@@ -216,7 +227,7 @@ def validate(config: ConfigPath, run_id: RunID):
     if not store.complete("run_manifest.json"):
         raise typer.BadParameter("Unknown run ID")
     for path in store.root.rglob("*"):
-        if not path.is_file() or path.name.startswith(".") or path.parent.name == "failures":
+        if not path.is_file() or path.name.startswith(".") or path.parent.name in {"failures", "logs"}:
             continue
         if path.name.endswith(".meta.json"):
             rel = path.relative_to(store.root).as_posix().removesuffix(".meta.json")
@@ -246,6 +257,9 @@ def resume(config: ConfigPath, run_id: RunID, dry_run: DryRun = False, max_gpu_h
                 return
             if next_stage:
                 next_stage(config, run_id)
+    if dry_run:
+        show({"run_id": run_id, "gpu_stages": "complete"})
+        return
     train_probes(config, run_id)
     if settings.profile == "full":
         evaluate(config, run_id)
