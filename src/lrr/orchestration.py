@@ -279,6 +279,8 @@ def g2(config, store, student, budget):
     ids = {r["rollout_id"] for r in rows}
     seeds = {r["seed"] for r in rows}
     prompt_counts = {pid: len({tuple(r["prompt_token_ids"]) for r in rows if r["problem_id"] == pid}) for pid in problems}
+    generation_counts = {pid: len({tuple(r["generated_token_ids"]) for r in rows if r["problem_id"] == pid})
+                         for pid in problems}
     prompts_only_problem = sample["prompt"] == (
         "<|im_start|>user\n" + PROMPT.format(problem=next(iter(problems.values()))["problem"])
         + "<|im_end|>\n<|im_start|>assistant\n"
@@ -291,8 +293,10 @@ def g2(config, store, student, budget):
                 for r in rows), "matched seeds and IDs", len(ids)),
         "one_prompt_per_group": (set(prompt_counts.values()) == {1}, 1, prompt_counts),
         "prompt_only_problem": (prompts_only_problem, "Native chat template with problem sentence only", sample["prompt"]),
-        "generation_smoke": (all(sample[key] for key in ("seed_reproducible", "varied", "finish_reasons")),
-                             "Same seed reproducible, distinct seed varies, EOS and length validated", sample),
+        "generation_smoke": (sample["seed_reproducible"] and sample["finish_reasons"],
+                             "Same seed reproducible; EOS and length validated", sample),
+        "sampling_variation": (any(count > 1 for count in generation_counts.values()),
+                               "Distinct token sequences under at least one shared smoke prompt", generation_counts),
         "no_missing_grades": (not any(r["verification_status"] in MISSING for r in rows), 0,
                               dict(Counter(r["verification_status"] for r in rows))),
     }, artifacts=["rollouts"])
