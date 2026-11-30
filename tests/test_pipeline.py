@@ -56,3 +56,27 @@ def test_dispatch_refills_available_worker(tmp_path, monkeypatch):
     assert received[0] == "fast"
     assert sorted(received) == sorted(planned)
     assert budget.tokens == 41
+
+
+def test_budget_comparison_requires_matching_development_rollouts(tmp_path):
+    from pathlib import Path
+
+    import pytest
+
+    from lrr.config import Config
+    from lrr.pilot import budget_pairs
+    from lrr.storage import Store
+
+    short_config = Config.load(Path("configs/pilot.yaml"))
+    long_config = Config.load(Path("configs/pilot-8192.yaml"))
+    short, long = (Store(tmp_path, config, name) for name, config in (("short", short_config), ("long", long_config)))
+    long.json("development_truncation_evidence.json", dict(source_run=short.run_id,
+              source_config_hash=short.config_hash, earlier_budget=4096, comparison_budget=8192))
+    rollout = dict(problem_id="problem", rollout_index=0, seed=42, split="train", prompt_token_ids=[1, 2],
+                   verification_status="TRUNCATED", generated_token_count=4096)
+    short.parquet("rollouts/shard_test.parquet", [rollout])
+    longer = {**rollout, "verification_status": "INCORRECT", "generated_token_count": 4200}
+    pair, = budget_pairs(long_config, long, [longer])
+    assert (pair["baseline_status"], pair["longer_status"]) == ("TRUNCATED", "INCORRECT")
+    with pytest.raises(ValueError, match="unmatched development rollout"):
+        budget_pairs(long_config, long, [{**longer, "seed": 43}])

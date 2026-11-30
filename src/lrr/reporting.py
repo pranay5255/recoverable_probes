@@ -17,7 +17,7 @@ from .config import PROMPT
 from .evaluation import reliability_data
 from .gates import gate_path, write_gate
 from .metrics import metrics
-from .pilot import records
+from .pilot import budget_pairs, records
 from .storage import file_digest
 from .telemetry import local_peak_bytes, packages
 
@@ -303,6 +303,19 @@ def report(config, store):
     pilot = store.read("pilot_summary.json") if store.complete("pilot_summary.json") else {}
     grouped_pilot = store.read("pilot_grouped_cv.json")["grouped_cv"] if store.complete("pilot_grouped_cv.json") else []
     pilot_cv = [{**{k: r[k] for k in ("variant", "layer", "checkpoint")}, **r["continuation_weighted"]} for r in grouped_pilot]
+    budget_comparison = ""
+    if store.complete("development_truncation_evidence.json"):
+        evidence = store.read("development_truncation_evidence.json")
+        pairs = budget_pairs(config, store, rollouts.values())
+        csv(store, "development_budget_pairs", pairs)
+        transitions = Counter((row["baseline_status"], row["longer_status"]) for row in pairs)
+        budget_comparison = (
+            "\n\n### Development token-budget comparison\n\n"
+            f"{len(pairs)} of {evidence['planned_earlier_rollouts']} planned rollout pairs have completed shards for both budgets. "
+            f"Pairs share the training problem, prompt, rollout index, and seed. "
+            f"These observations compare {evidence['earlier_budget']} and {evidence['comparison_budget']} token caps.\n\n"
+            + table([dict(earlier_status=a, longer_status=b, paired_rollouts=n) for (a, b), n in sorted(transitions.items())])
+        )
     reliability_results = evaluation.get("reliability")
     if reliability_results is None:
         reliability_results = reliability_summary(reliability_data(store), config.seed, config.bootstrap_iterations)
@@ -328,7 +341,7 @@ def report(config, store):
         + "\n\n### Prefix eligibility and exclusions\n\n"
         + table([dict(checkpoint_type=kind, checkpoint=checkpoint, eligibility=status, cohort=cohort, count=count)
                  for (kind, checkpoint, status, cohort), count in sorted(prefix_counts.items())])
-        + "\n\n" + images(PRIMARY_FIGURES[:1]),
+        + "\n\n" + images(PRIMARY_FIGURES[:1]) + budget_comparison,
         "## C. Prefix outcomes\n\n"
         "Observed fractions estimate per-continuation probabilities from finite samples. A zero count leaves uncertainty about recovery.\n\n"
         + table(joint) + "\n\n"

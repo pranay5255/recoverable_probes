@@ -1,6 +1,8 @@
 from collections import Counter
 
+from .config import Config
 from .gates import write_gate
+from .storage import Store, read_json, run_path
 from .telemetry import local_peak_bytes
 from .verifier import MISSING
 
@@ -11,6 +13,35 @@ def records(store):
         if not path.name.endswith(".meta.json"):
             rows.append({"stage": path.parent.name, **store.read(path.relative_to(store.root).as_posix())})
     return rows
+
+
+def budget_pairs(config, store, candidates):
+    evidence = store.read("development_truncation_evidence.json")
+    baseline_id = evidence["source_run"]
+    manifest = read_json(run_path(store.root.parent, baseline_id) / "run_manifest.json")
+    baseline_config = Config.model_validate(manifest["config"])
+    baseline = Store(store.root.parent, baseline_config, baseline_id, create=False)
+    if (baseline.config_hash != evidence["source_config_hash"] or
+            evidence["earlier_budget"] != baseline_config.max_new_tokens or
+            evidence["comparison_budget"] != config.max_new_tokens):
+        raise ValueError("Budget comparison does not match the qualified runs")
+    settings = ("model_revision", "dataset_revision", "seed", "profile", "rollouts", "sampler", "sampling")
+    if config.profile != "pilot" or any(getattr(config, k) != getattr(baseline_config, k) for k in settings):
+        raise ValueError("Budget comparison requires matching development sampling settings")
+    original = {(r["problem_id"], r["rollout_index"]): r for r in baseline.shards("rollouts")}
+    rows = []
+    for longer in candidates:
+        key = longer["problem_id"], longer["rollout_index"]
+        shorter = original.get(key)
+        if shorter is None:
+            continue
+        if (longer["split"] != "train" or shorter["split"] != "train" or longer["seed"] != shorter["seed"]
+                or longer["prompt_token_ids"] != shorter["prompt_token_ids"]):
+            raise ValueError("Budget comparison encountered an unmatched development rollout")
+        rows.append(dict(problem_id=key[0], rollout_index=key[1], seed=longer["seed"],
+                         baseline_status=shorter["verification_status"], longer_status=longer["verification_status"],
+                         baseline_tokens=shorter["generated_token_count"], longer_tokens=longer["generated_token_count"]))
+    return sorted(rows, key=lambda r: (r["problem_id"], r["rollout_index"]))
 
 
 def assess(config, store):
