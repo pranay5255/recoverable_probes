@@ -42,6 +42,8 @@ uv run --locked lrr resume --config configs/pilot.yaml --run-id lrr-pilot \
 
 G5 records failure frequency, truncation, grading integrity, and compute estimates. The grouped pilot probe analysis uses C=0.01, checkpoint 256, and the middle layer, chosen before pilot outcomes. The BF16 residual checks require cosine similarity at least 0.999 and relative numerical error at most 0.03. Activation extraction uses a separate forward pass per eligible prefix and stores only the requested vector at every layer and the final prompt vectors. The smoke permits validating the causal equivalence of earlier positions without enabling multi-checkpoint extraction.
 
+When the 4,096-token pilot exceeds the truncation threshold, use `configs/pilot-8192.yaml` and a separate run ID for the development comparison. It preserves the training problems, per-rollout seeds, and sampler. Compare the observed truncation rate and number of valid completed failures before selecting the full-run generation budget. G5 evaluates the measured rate unless the configuration explicitly records a `truncation_mitigation` with its empirical support.
+
 ## Full experiment
 
 Review `artifacts/lrr-pilot/pilot_summary.json` and the pilot report before approving the full budget. Run `lrr prepare` with the full config, a new run ID, `--smoke-run`, and the reviewed `--pilot-run`. Record the approved limits using `--approve-full --approved-gpu-hours <hours> --approved-generated-tokens <tokens>`. The full orchestrator requires the recorded approval and a passing G5. The current implementation generates fresh full-run shards.

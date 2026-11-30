@@ -65,8 +65,9 @@ def assess(config, store):
         "failed_problem_count": (failed >= 10, "At least 10 all-failed problems", failed),
         "recoverability_not_degenerate": (0 < successes < observations and len(result["recovery_rate_distribution"]) > 1,
                                          "Both outcomes and varying prefix rates", [successes, observations]),
-        "truncation": (truncation < 0.1 or any("truncation" in item.lower() for item in config.deviations),
-                       "<10% or documented mitigation", truncation),
+        "truncation": (truncation < 0.1 or config.truncation_mitigation is not None,
+                       "<10% or documented mitigation",
+                       {"rate": truncation, "mitigation": config.truncation_mitigation}),
         "verification_and_infrastructure": (all_missing == 0 and all(r["complete_recovery"] and r["complete_consistency"]
                                                                     for r in pilots),
                                              "No unresolved errors or incomplete primary observations", all_missing),

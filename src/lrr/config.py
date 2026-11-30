@@ -34,6 +34,7 @@ class Config(BaseModel):
     gpu_usd_hour: float = Field(gt=0)
     # User-supplied rationale recorded before a follow-up run.
     deviations: tuple[str, ...] = ()
+    truncation_mitigation: str | None = None
 
     @model_validator(mode="after")
     def check(self):
@@ -51,6 +52,8 @@ class Config(BaseModel):
             raise ValueError("Smoke uses one GPU worker")
         if self.profile == "smoke" and self.relative_checkpoints:
             raise ValueError("Qualify the fixed-checkpoint pipeline in smoke first")
+        if self.truncation_mitigation is not None and not self.truncation_mitigation.strip():
+            raise ValueError("Describe the truncation mitigation and its empirical support")
         return self
 
     @property

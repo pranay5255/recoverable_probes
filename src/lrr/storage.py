@@ -65,7 +65,7 @@ class Store:
 
     def __init__(self, root, config, run_id, create=True):
         self.root = run_path(root, run_id)
-        payload = config.model_dump(mode="json")
+        payload = config.model_dump(mode="json", exclude_none=True)
         if payload["sampler"] == "sequential":
             del payload["sampler"]  # The original sequential profile did not serialize this default.
         self.config_hash = digest(payload)

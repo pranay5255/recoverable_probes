@@ -1,0 +1,7 @@
+profile: pilot
+sampler: batched
+max_new_tokens: 8192
+max_concurrency: 2
+gpu_usd_hour: 2.50
+deviations:
+  - "Development-only follow-up to lrr-pilot after observed truncation exceeded the feasibility threshold at 4096 tokens. Verify whether 8192 reduces truncation and yields valid completed failures on the same training problems before locking the full run."
