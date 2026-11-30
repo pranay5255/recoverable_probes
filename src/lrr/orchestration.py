@@ -65,8 +65,8 @@ def jobs(action, config, store):
     eligible = candidates(store)
     if action == "reliability":
         eligible = [p for p in eligible if p["split"] != "test" and p["checkpoint_type"] == "fixed"
-                    and p["cohort"] == "primary"]
-        eligible.sort(key=lambda p: (digest([config.seed, p["prefix_id"]]), p["prefix_id"]))
+                    and p["cohort"] in {"primary", "secondary"}]
+        eligible.sort(key=lambda p: (p["cohort"] != "primary", digest([config.seed, p["prefix_id"]])))
         eligible = eligible[:30]
         store.json("reliability_prefixes.json", [p["prefix_id"] for p in eligible])
     indices = list(range(config.continuations, 32)) if action == "reliability" else list(range(config.continuations))
@@ -130,8 +130,11 @@ def label(config, store):
     if not store.complete("prefix_index.parquet"):
         raise ValueError("Missing prefix index")
     all_prefixes = candidates(store)
-    cont = chain(store.shards("continuations"), store.shards("reliability"))
     ids = store.read("reliability_prefixes.json") if store.complete("reliability_prefixes.json") else []
+    for stage, identifiers in (("continuations", [p["prefix_id"] for p in all_prefixes]), ("reliability", ids)):
+        if any(not store.complete(f"{stage}/shard_{identifier}.parquet") for identifier in identifiers):
+            raise ValueError(f"Resume {stage} before finalizing labels")
+    cont = chain(store.shards("continuations"), store.shards("reliability"))
     primary, reliability = construct(config, all_prefixes, cont, ids)
     store.parquet("labels.parquet", primary)
     for split in ("train", "validation", "test"):
@@ -329,6 +332,44 @@ def g4(config, store, labels):
     }, artifacts=["prefix_index.parquet", "continuations", "labels.parquet"])
 
 
+def verify_smoke(config, store, student, volume, restart, budget, app_id):
+    if config.profile != "smoke":
+        raise ValueError("Use the smoke config for G0–G4")
+    active = 1
+    try:
+        if not store.complete("dataset_manifest.json"):
+            prepare(config, store)
+        if not store.complete(gate_path(1)) or store.read(gate_path(1))["status"] != "PASS":
+            verify_dataset(config, store)
+        require(store, 1)
+        active = 0
+        if not store.complete(gate_path(0)) or store.read(gate_path(0))["status"] != "PASS":
+            g0(config, store, student, volume, restart, budget, app_id)
+        require(store, 0)
+        store.json("model_architecture.json", store.read("gpu_infrastructure.json")["architecture"])
+        active = 2
+        dispatch("rollouts", config, store, student, budget)
+        if not store.complete(gate_path(2)) or store.read(gate_path(2))["status"] != "PASS":
+            g2(config, store, student, budget)
+        require(store, 2)
+        active = 3
+        select_cohort(config, store)
+        dispatch("prefixes", config, store, student, budget)
+        if not store.complete(gate_path(3)) or store.read(gate_path(3))["status"] != "PASS":
+            g3(config, store, student, budget)
+        require(store, 3)
+        active = 4
+        dispatch("continuations", config, store, student, budget)
+        g4(config, store, label(config, store))
+        require(store, 4)
+    except Exception as exc:
+        if not store.complete(gate_path(active)):
+            state = "BLOCKED" if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)) else "FAIL"
+            write_gate(store, active, {"execution": (False, "Smoke stage completes", type(exc).__name__)},
+                       status=state, resource={"app_id": app_id})
+        raise
+
+
 def run_gpu(action, config_path, run_id, dry_run, max_gpu_hours, max_generated_tokens, max_concurrency, resume,
             student_class=None, volume=None, restart=None, app_id=None):
     config = Config.load(config_path)
@@ -353,27 +394,7 @@ def run_gpu(action, config_path, run_id, dry_run, max_gpu_hours, max_generated_t
             budget.tokens = 0
         student = student_class(config_json=config.model_dump_json())
         if action == "smoke":
-            if config.profile != "smoke":
-                raise ValueError("Use the smoke config for G0–G4")
-            if not store.complete("dataset_manifest.json"):
-                prepare(config, store)
-            if not store.complete(gate_path(1)):
-                verify_dataset(config, store)
-            require(store, 1)
-            if not store.complete(gate_path(0)) or store.read(gate_path(0))["status"] != "PASS":
-                g0(config, store, student, volume, restart, budget, app_id)
-            require(store, 0)
-            store.json("model_architecture.json", store.read("gpu_infrastructure.json")["architecture"])
-            dispatch("rollouts", config, store, student, budget)
-            g2(config, store, student, budget)
-            require(store, 2)
-            select_cohort(config, store)
-            dispatch("prefixes", config, store, student, budget)
-            g3(config, store, student, budget)
-            require(store, 3)
-            dispatch("continuations", config, store, student, budget)
-            g4(config, store, label(config, store))
-            require(store, 4)
+            verify_smoke(config, store, student, volume, restart, budget, app_id)
         else:
             prerequisites(config, store, action)
             if config.profile == "full":

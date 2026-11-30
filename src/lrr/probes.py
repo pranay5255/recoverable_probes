@@ -34,6 +34,12 @@ DECISION = dict(min_problems=20, min_outcome_problems=5, min_ranking_problems=10
                 min_bootstrap_fraction=0.95, permutation_median_range=[0.4, 0.6], random_range=[0.35, 0.65])
 
 
+def analysis_sources():
+    source = Path(__file__).resolve().parent
+    return {name: file_digest(source / f"{name}.py")
+            for name in ("allocation", "bootstrap", "evaluation", "features", "metrics", "probes")}
+
+
 def arrays(rows, target):
     s, n, _ = TARGETS[target]
     return np.array([r[s] for r in rows], dtype=int), np.array([r[n] for r in rows], dtype=int)
@@ -248,6 +254,7 @@ def train_probes(config, store):
                selection=chosen, models=fitted, controls=controls, model_artifacts=hashes,
                consistency_adjustment=consistency_adjustment,
                dataset_split_sha256=digest(store.read("splits.json")), lock_sha256=file_digest(Path("uv.lock")),
+               analysis_sources=analysis_sources(),
                bootstrap_iterations=config.bootstrap_iterations, prompt=PROMPT,
                dev_problem_ids={split: sorted({r["problem_id"] for r in dev if r["split"] == split})
                                 for split in ("train", "validation")}))

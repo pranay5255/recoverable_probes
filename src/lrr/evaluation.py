@@ -11,7 +11,7 @@ from .allocation import replay
 from .gates import gate_path, write_gate
 from .metrics import curves, metrics, score
 from .pilot import records
-from .probes import TARGETS, arrays, features, joined, predict
+from .probes import TARGETS, analysis_sources, arrays, features, joined, predict
 from .storage import digest, file_digest
 from .telemetry import local_peak_bytes
 from .verifier import MISSING
@@ -92,7 +92,7 @@ def evaluate(config, store):
     manifest = store.read("analysis_manifest.json")
     split = store.read("splits.json")
     if (manifest["config_hash"] != store.config_hash or manifest["dataset_split_sha256"] != digest(split)
-            or manifest["lock_sha256"] != file_digest(Path("uv.lock"))):
+            or manifest["lock_sha256"] != file_digest(Path("uv.lock")) or manifest["analysis_sources"] != analysis_sources()):
         raise ValueError("Frozen manifest does not match the current run")
     if any(set(v) & set(split["test"]) for v in manifest["dev_problem_ids"].values()):
         raise ValueError("Held-out problems were accessed during development")
@@ -196,10 +196,11 @@ def evaluate(config, store):
         p1 = apply(models[key_for(item, "P1")], rows)
         baseline = apply(models[key_for(item, "B7")], rows)
         recovery["matched_b6"] = comparison(config, rows, "recovery", p, b6)
-        recovery["strongest_relevant_baseline"] = (
-            "B6" if models[key_for(item, "B6")]["validation_log_loss"] < models[key_for(item, "B7")]["validation_log_loss"]
-            else "B7"
-        )
+        baseline_choices = [models[key_for(item, f"B{i}")] for i in range(8)]
+        strongest = min(baseline_choices, key=lambda model: model["validation_log_loss"])
+        recovery["strongest_relevant_baseline"] = strongest["variant"]
+        if strongest["variant"] not in {"B6", "B7"}:
+            recovery["matched_strongest"] = comparison(config, rows, "recovery", p, apply(strongest, rows))
         cons_item = {**item, "target": "consistency"}
         cons_model = models.get(key_for(cons_item, "P3"))
         cp = apply(cons_model, rows) if cons_model else None

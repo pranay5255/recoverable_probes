@@ -49,6 +49,8 @@ class Config(BaseModel):
             raise ValueError("Use two continuations for smoke and eight for science profiles")
         if self.profile == "smoke" and self.max_concurrency != 1:
             raise ValueError("Smoke uses one GPU worker")
+        if self.profile == "smoke" and self.relative_checkpoints:
+            raise ValueError("Qualify the fixed-checkpoint pipeline in smoke first")
         return self
 
     @property

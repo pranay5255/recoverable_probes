@@ -104,7 +104,7 @@ def batched_generate(model, tokenizer, input_ids, budget, seeds, sampling):
     start = perf_counter()
     with torch.inference_mode():
         output = model.generate(input_ids=ids, attention_mask=torch.ones_like(ids), generation_config=settings,
-                                logits_processor=LogitsProcessorList([independent_sample]))
+                                logits_processor=LogitsProcessorList([independent_sample]), use_model_defaults=False)
     elapsed = perf_counter() - start
     result = []
     for row in output[:, start_token:].tolist():

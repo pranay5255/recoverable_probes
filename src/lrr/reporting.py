@@ -254,7 +254,8 @@ def report(config, store):
     variants = selected[["target", "variant", "checkpoint", "layer", "log_loss", "auroc", "auprc", "brier", "ranking"]].to_dict("records") if not selected.empty else []
     comparisons = []
     for target, item in evaluation.get("comparisons", {}).items():
-        for baseline, comparison in [("B7", item), ("B6", item.get("matched_b6"))]:
+        for baseline, comparison in [("B7", item), ("B6", item.get("matched_b6")),
+                                     (item.get("strongest_relevant_baseline"), item.get("matched_strongest"))]:
             if comparison is None:
                 continue
             boot = comparison["bootstrap"]["paired_delta"]
@@ -289,6 +290,8 @@ def report(config, store):
     actual = store.read("billed_cost.json") if store.complete("billed_cost.json") else None
     support = evaluation.get("support", {})
     status_counts = Counter(r["verification_status"] for r in rollouts.values())
+    cohort_rows = store.read("cohort.parquet") if store.complete("cohort.parquet") else []
+    cohort_exclusions = Counter(r["verification_status"] for r in cohort_rows if r["cohort"] is None)
     group_counts = Counter(g["successes"] if g["complete"] else "incomplete" for g in groups)
     prefix_counts = Counter((r["checkpoint_type"], r["checkpoint_value"], r["eligibility_status"], r["cohort"])
                             for r in prefixes)
@@ -318,7 +321,8 @@ def report(config, store):
         f"Recorded configuration deviations {list(config.deviations) or 'none'}. "
         "Smoke includes completed and truncated trajectories to exercise the pipeline. Relative checkpoint analyses are retrospective.\n\n" + table(checks),
         "## B. Rollouts and selection\n\n"
-        f"{len(rollouts)} rollouts across {len(groups)} groups. Original statuses {dict(status_counts)}.\n\n"
+        f"{len(rollouts)} rollouts across {len(groups)} groups. Original statuses {dict(status_counts)}. "
+        f"Rollouts excluded from the analyzed cohorts by status {dict(cohort_exclusions)}.\n\n"
         + table([{"successes_per_four": k, "groups": group_counts[k]} for k in [0, 1, 2, 3, 4, "incomplete"]])
         + "\n\n### Accuracy by subject and difficulty\n\n" + table(acc)
         + "\n\n### Prefix eligibility and exclusions\n\n"
