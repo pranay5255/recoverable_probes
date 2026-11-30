@@ -409,6 +409,7 @@ def run_gpu(action, config_path, run_id, dry_run, max_gpu_hours, max_generated_t
         peak = local_peak_bytes()
         local_record = f"orchestration/{action}.json"
         peak = max(peak, store.read(local_record)["local_peak_bytes"]) if store.complete(local_record) else peak
-        store.json(local_record, {"local_peak_bytes": peak}, replace=True)
+        store.json(local_record, {"local_peak_bytes": peak, "modal_app_id": app_id,
+                                 "billing_tag": digest(run_id)[:32]}, replace=True)
         upload_local(volume, store)
         print({"run_id": run_id, "local_peak_bytes": peak}, flush=True)

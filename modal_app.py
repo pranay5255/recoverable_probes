@@ -210,7 +210,14 @@ def cache_restart(config_json, run_id):
 
 def _launch(action, config, run_id, dry_run, max_gpu_hours, max_generated_tokens, max_concurrency, resume):
     from lrr.orchestration import run_gpu
+    from lrr.storage import digest, run_path
 
+    run_path("/artifacts", run_id)
+    if not dry_run:
+        try:
+            app.set_tags({"experiment": "LRR-001", "lrr_run": digest(run_id)[:32]})
+        except modal.exception.Error:
+            print("Run billing tag unavailable. GPU telemetry estimates remain enabled.", flush=True)
     run_gpu(action, Path(config), run_id, dry_run, max_gpu_hours, max_generated_tokens, max_concurrency, resume,
             Student, experiment_data, cache_restart, app.app_id)
 
