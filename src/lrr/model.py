@@ -16,8 +16,8 @@ def load_model(config, *, local_files_only=False):
     return model, tokenizer, perf_counter() - start
 
 
-def prompt_tokens(tokenizer, problem):
-    return tokenizer.apply_chat_template([{"role": "user", "content": PROMPT.format(problem=problem)}],
+def prompt_tokens(tokenizer, problem, template=PROMPT):
+    return tokenizer.apply_chat_template([{"role": "user", "content": template.format(problem=problem)}],
                                          tokenize=True, add_generation_prompt=True, enable_thinking=True)
 
 

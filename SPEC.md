@@ -5,6 +5,12 @@
 **Type:** Mechanistic interpretability, linear probing, inference-time experimentation
 **Primary objective:** Establish empirical evidence for pursuing or rejecting activation-based reasoning recoverability prediction.
 
+## Development calibration
+
+Use the pinned Qwen3-4B model on the same 24 level-4 and level-5 MATH-500 training problems in both arms. Draw four independently seeded originals per problem at each thinking cap, 1,024 and 2,048 tokens. In each arm reserve 64 tokens for the boxed final answer and force the answer phase when thinking reaches its cap. Prefill the opening box after thinking closes and record its tokens separately from sampled output.
+
+Qualify capped generation and exact-prefix continuations with a separate Modal smoke run. Rank the two arms by distinct all-failed problems supplying a valid incorrect answer and an eligible checkpoint per generated token. On the higher-yield arm, check eight independent continuations per prefix at checkpoint 256 for up to six deterministically sampled distinct problems. Each continuation shares the original arm's total thinking budget and separate answer cap. Report generation costs and the observed recovery categories before considering a larger pilot. The comparison measures recovery under the capped policy in the selected training cohort. The held-out approval requirements below still apply.
+
 ---
 
 # 1. Research motivation

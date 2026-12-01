@@ -1,0 +1,10 @@
+profile: pilot
+sampler: batched
+calibration_levels: [4, 5]
+fixed_checkpoints: [256]
+thinking_tokens: 1024
+answer_tokens: 64
+max_new_tokens: 1088
+gpu_usd_hour: 2.50
+deviations:
+  - "Development calibration on 24 level-4 and level-5 training problems. Force the final answer at the thinking cap."

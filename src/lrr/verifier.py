@@ -14,7 +14,9 @@ def final_response(text):
     return "" if "<think>" in text else text.strip()
 
 
-def extract_answer(text):
+def extract_answer(text, *, boxed_only=False):
+    if boxed_only and "</think>" not in text:
+        return None
     final = final_response(text)
     boxes = list(re.finditer(r"\\boxed\s*\{", final))
     if boxes:
@@ -27,6 +29,8 @@ def extract_answer(text):
             depth += (char == "{") - (char == "}")
             if not depth:
                 return final[start:index].strip() or None
+        return None
+    if boxed_only:
         return None
     matches = list(re.finditer(r"(?im)^(?:\s*(?:the )?(?:final )?answer\s*(?:is\b|:))\s*(.+)$", final))
     if matches:
@@ -51,10 +55,10 @@ def equivalent(reference, extracted):
     return bool(candidate and verify(gold, candidate, raise_on_error=True))
 
 
-def grade(text, reference, finish_reason):
-    if finish_reason == "length":
+def grade(text, reference, finish_reason, *, boxed_only=False):
+    answer = extract_answer(text, boxed_only=boxed_only) if boxed_only or finish_reason != "length" else None
+    if finish_reason == "length" and (not boxed_only or answer is None):
         return dict(extracted_answer=None, verification_status="TRUNCATED", reward=0, verifier_error=None)
-    answer = extract_answer(text)
     try:
         if not answer or not parsed(answer):
             return dict(extracted_answer=None, verification_status="NO_ANSWER", reward=0, verifier_error=None)

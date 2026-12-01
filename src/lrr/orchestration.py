@@ -14,7 +14,7 @@ import numpy as np
 
 from .activations import MAX_REL_ERROR, MIN_COSINE, validated
 from .cohorts import select
-from .config import Config, PROMPT
+from .config import Config
 from .dataset import prepare, selection
 from .gates import gate_path, label_fixture, require, verify_dataset, write_gate
 from .generation import rollout_request
@@ -34,9 +34,41 @@ def select_cohort(config, store):
     if len(rollouts) != len(selection(config, store)) * config.rollouts:
         raise ValueError("Original rollouts are incomplete")
     rows, groups = select(rollouts, config.rollouts, smoke=config.profile == "smoke")
-    store.parquet("cohort.parquet", rows)
     store.parquet("groups.parquet", groups)
+    if config.calibration_levels is not None:
+        rollouts_by_id = {r["rollout_id"]: r for r in rollouts}
+        eligible = calibration_examples(config, rollouts_by_id, rows)
+        appearances = Counter(r["verification_status"] for r in rollouts)
+        tokens = sum(r["generated_token_count"] for r in rollouts)
+        store.json("calibration_screen.json", {
+            "thinking_cap": config.thinking_tokens,
+            "answer_cap": config.answer_tokens,
+            "problems": len(groups),
+            "problem_ids": sorted(g["problem_id"] for g in groups),
+            "rollouts": len(rollouts),
+            "outcomes": dict(appearances),
+            "forced_answers": sum(r["answer_forced"] for r in rollouts),
+            "thinking_tokens_sampled": sum(r["thinking_token_count"] for r in rollouts),
+            "answer_tokens_sampled": sum(r["answer_token_count"] for r in rollouts),
+            "generated_tokens": tokens,
+            "all_failed_problems": sum(g["all_failed"] for g in groups),
+            "eligible_primary_problems": len(eligible),
+            "eligible_primary_problems_per_million_tokens": 1_000_000 * len(eligible) / tokens,
+            "sampled_prefix_ids": [ps[0]["prefix_id"] for _, ps in eligible[:6]],
+        })
+    store.parquet("cohort.parquet", rows)
     return rows
+
+
+def calibration_examples(config, rollouts, cohort):
+    primary = [rollouts[row["rollout_id"]] for row in cohort if row["cohort"] == "primary"]
+    primary.sort(key=lambda r: digest([config.seed, r["problem_id"], r["rollout_index"]]))
+    examples = {}
+    for rollout in primary:
+        eligible = [p for p in prefixes(config, rollout, "primary") if p["eligibility_status"] == "eligible"]
+        if eligible and rollout["problem_id"] not in examples:
+            examples[rollout["problem_id"]] = (rollout, eligible)
+    return [examples[pid] for pid in sorted(examples, key=lambda pid: digest([config.seed, pid]))]
 
 
 def candidates(store):
@@ -54,8 +86,12 @@ def jobs(action, config, store):
 
     rollouts = {r["rollout_id"]: r for r in store.shards("rollouts")}
     if action == "prefixes":
+        cohort = store.read("cohort.parquet")
+        if config.calibration_levels is not None:
+            examples = calibration_examples(config, rollouts, cohort)[:6]
+            return [(r["rollout_id"], (r, ps), 0) for r, ps in examples]
         work = []
-        for row in store.read("cohort.parquet"):
+        for row in cohort:
             if row["cohort"]:
                 source = rollouts[row["rollout_id"]]
                 work.append((row["rollout_id"], (source, list(prefixes(config, source, row["cohort"]))), 0))
@@ -155,6 +191,10 @@ def prerequisites(config, store, action):
             require(store, 3)
     else:
         require(store, 0, 1, 2, 3, 4)
+        if config.calibration_levels is not None and action in {"prefixes", "continuations"}:
+            comparison = store.read("calibration_comparison.json")
+            if comparison["selected_run"] != store.run_id:
+                raise ValueError("The continuation check uses the selected calibration arm")
         if config.profile == "full":
             approval = store.read("full_approval.json")
             if not approval.get("approved") or not approval.get("pilot_run"):
@@ -272,9 +312,10 @@ def g0(config, store, student, volume, restart, budget, app_id):
 def g2(config, store, student, budget):
     rows = list(store.shards("rollouts"))
     problems = {p["problem_id"]: p for p in selection(config, store)}
-    if budget.tokens < 4 * 48:
+    validation_tokens = 4 * (config.max_new_tokens if config.capped else 48)
+    if budget.tokens < validation_tokens:
         raise RuntimeError("Token limit cannot cover the rollout validation samples")
-    budget.tokens -= 4 * 48
+    budget.tokens -= validation_tokens
     sample = budget.result(budget.spawn(student.rollout_smoke, next(iter(problems.values()))))
     ids = {r["rollout_id"] for r in rows}
     seeds = {r["seed"] for r in rows}
@@ -282,10 +323,10 @@ def g2(config, store, student, budget):
     generation_counts = {pid: len({tuple(r["generated_token_ids"]) for r in rows if r["problem_id"] == pid})
                          for pid in problems}
     prompts_only_problem = sample["prompt"] == (
-        "<|im_start|>user\n" + PROMPT.format(problem=next(iter(problems.values()))["problem"])
+        "<|im_start|>user\n" + config.prompt.format(problem=next(iter(problems.values()))["problem"])
         + "<|im_end|>\n<|im_start|>assistant\n"
     )
-    return write_gate(store, 2, {
+    checks = {
         "count": (len(rows) == len(ids) == len(seeds) == 20, 20, [len(rows), len(ids), len(seeds)]),
         "training_only": (all(r["split"] == "train" and r["problem_id"] in problems for r in rows), "5 train problems", len(problems)),
         "deterministic_rollout_identity": (
@@ -299,7 +340,26 @@ def g2(config, store, student, budget):
                                "Distinct token sequences under at least one shared smoke prompt", generation_counts),
         "no_missing_grades": (not any(r["verification_status"] in MISSING for r in rows), 0,
                               dict(Counter(r["verification_status"] for r in rows))),
-    }, artifacts=["rollouts"])
+    }
+    if config.capped:
+        checks["capped_sampling"] = capped_samples(config, rows)
+    return write_gate(store, 2, checks, artifacts=["rollouts"])
+
+
+def capped_samples(config, rows, offsets=None):
+    counts = Counter()
+    for row in rows:
+        offset = offsets[row["prefix_id"]] if offsets is not None else 0
+        thought, answer = row["thinking_token_count"], row["answer_token_count"]
+        valid = (0 < thought <= config.thinking_tokens - offset and 0 <= answer <= config.answer_tokens
+                 and len(row["generated_token_ids"]) == row["generated_token_count"] == thought + answer
+                 and (not row["answer_forced"] or (offset + thought == config.thinking_tokens
+                        and row["injected_token_ids"] and "</think>" in row["generated_text"])))
+        counts["valid"] += bool(valid)
+        counts["forced"] += row["answer_forced"]
+        counts["boxed_answers"] += row["verification_status"] in {"CORRECT", "INCORRECT"}
+    return (counts["valid"] == len(rows) and counts["forced"] > 0 and counts["boxed_answers"] > 0,
+            "All samples respect both caps, with a forced transition and a gradeable boxed answer", dict(counts))
 
 
 def g3(config, store, student, budget):
@@ -342,14 +402,18 @@ def g4(config, store, labels):
     wrong = {r["rollout_id"] for r in store.shards("rollouts") if r["reward"] == 0}
     exclusive = all(not r["same_answer"] or r["reward"] != 1
                     for r in continuations if r["rollout_id"] in wrong)
-    return write_gate(store, 4, {
+    checks = {
         "fixture_verified": (fixture["recoverability"] == 0.375 and fixture["prefix_consistency"] == 0.5,
                              {"recoverability": 0.375, "prefix_consistency": 0.5}, fixture),
         "real_continuation_and_label_integrity": (bool(labels) and all(r["complete_recovery"] for r in labels)
                                                    and exclusive and not any(r["comparison_error"] for r in continuations),
                                                    {"K": config.continuations, "verified_partition": True},
                                                    {"prefixes": len(labels), "categories": counts}),
-    }, artifacts=["prefix_index.parquet", "continuations", "labels.parquet"])
+    }
+    if config.capped:
+        offsets = {p["prefix_id"]: p["generated_prefix_length"] for p in candidates(store)}
+        checks["capped_continuations"] = capped_samples(config, continuations, offsets)
+    return write_gate(store, 4, checks, artifacts=["prefix_index.parquet", "continuations", "labels.parquet"])
 
 
 def verify_smoke(config, store, student, volume, restart, budget, app_id):
@@ -423,7 +487,8 @@ def run_gpu(action, config_path, run_id, dry_run, max_gpu_hours, max_generated_t
                     raise ValueError("Requested limits exceed the approved full-run budget")
             dispatch(action, config, store, student, budget)
             if action == "continuations" and config.profile != "smoke":
-                dispatch("reliability", config, store, student, budget)
+                if config.calibration_levels is None:
+                    dispatch("reliability", config, store, student, budget)
                 if config.profile == "full":
                     dispatch("allocation_rollouts", config, store, student, budget)
         peak = local_peak_bytes()

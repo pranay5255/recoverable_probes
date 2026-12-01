@@ -46,6 +46,17 @@ When the 4,096-token pilot exceeds the truncation threshold, use `configs/pilot-
 
 The pinned Qwen3-1.7B fallback has a separate infrastructure profile. Qualify it with `lrr smoke --config configs/smoke-fallback.yaml --run-id lrr-fallback-smoke`. If the development pilot shows insufficient usable failures, prepare a separate run with `configs/pilot-fallback.yaml` and `--smoke-run lrr-fallback-smoke`. This profile uses the same 8,192-token budget and training problems as the longer 4B comparison. Model choice uses only development results, and activation and probe artifacts stay separate by model.
 
+## Capped development calibration
+
+Qualify `configs/smoke-capped.yaml` with run ID `lrr-capped-box-smoke`. Prepare both calibration configs with that smoke run and use `lrr resume` to generate and grade the 24 matched training problems per arm. The sampler prefills the opening box after the thinking phase. The first resume stops at the comparison. The initial draws have a combined ceiling of 307,200 generated tokens before retries.
+
+```bash
+uv run --locked lrr compare-calibration --config configs/calibration-1024.yaml \
+  --run-id lrr-capped-1024 --other-run lrr-capped-2048
+```
+
+Resume the selected run to extract up to six 256-token prefixes from distinct primary problems, generate eight continuations per prefix, and publish its development report. Token and GPU limits are cumulative within each arm. The comparison and chosen prefix IDs are recorded in `calibration_comparison.json` and `calibration_screen.json`.
+
 ## Full experiment
 
 Review `artifacts/lrr-pilot/pilot_summary.json` and the pilot report before approving the full budget. Run `lrr prepare` with the full config, a new run ID, `--smoke-run`, and the reviewed `--pilot-run`. Record the approved limits using `--approve-full --approved-gpu-hours <hours> --approved-generated-tokens <tokens>`. The full orchestrator requires the recorded approval and a passing G5. The current implementation generates fresh full-run shards.

@@ -11,6 +11,7 @@ import typer
 from .config import Config
 from .dataset import prepare as prepare_data
 from .gates import gate_path, require, verify_dataset
+from .generation import generation_hash
 from .orchestration import label as construct_labels
 from .orchestration import root_path, run_gpu, select_cohort as choose_cohort, upload_local
 from .storage import Store, file_digest, read_json
@@ -45,8 +46,9 @@ def known_run(run_id):
 def qualify(config, store, smoke_run):
     source_cfg, source = known_run(smoke_run)
     if (source_cfg.profile != "smoke" or source_cfg.model_revision != config.model_revision
-            or source_cfg.dataset_revision != config.dataset_revision or source_cfg.sampler != config.sampler):
-        raise ValueError("Qualification must come from a smoke run with the same revisions and sampler")
+            or source_cfg.dataset_revision != config.dataset_revision or source_cfg.sampler != config.sampler
+            or source_cfg.capped != config.capped):
+        raise ValueError("Qualification requires a smoke run with the same revisions, sampler, and capping protocol")
     require(source, 0, 1, 2, 3, 4)
     for n in (0, 2, 3, 4):
         path = gate_path(n)
@@ -120,10 +122,10 @@ def prepare(config: ConfigPath, run_id: RunID,
             raise typer.BadParameter("Full execution requires the reviewed pilot and explicitly approved GPU-hour and token limits")
         pilot_cfg, pilot = known_run(pilot_run)
         require(pilot, 5)
-        if (pilot_cfg.profile != "pilot" or pilot_cfg.model_revision != settings.model_revision
+        if (pilot_cfg.profile != "pilot" or pilot_cfg.calibration_levels is not None
                 or pilot_cfg.dataset_revision != settings.dataset_revision
-                or pilot_cfg.max_new_tokens != settings.max_new_tokens or pilot_cfg.seed != settings.seed
-                or pilot_cfg.sampler != settings.sampler):
+                or generation_hash(pilot_cfg) != generation_hash(settings)
+                or pilot_cfg.fixed_checkpoints != settings.fixed_checkpoints):
             raise ValueError("Pilot and full generation settings differ")
         evidence = pilot.read(gate_path(5))
         store.json(gate_path(5), {**evidence, "source_run": pilot_run,
@@ -153,6 +155,44 @@ def select_cohort(config: ConfigPath, run_id: RunID):
 
 
 @app.command()
+def compare_calibration(config: ConfigPath, run_id: RunID, other_run: Annotated[str, typer.Option()]):
+    settings, store = context(config, run_id, create=False)
+    other_settings, other = known_run(other_run)
+    arms = [(settings, store), (other_settings, other)]
+    matched_settings = ("model_revision", "dataset_revision", "calibration_levels", "answer_tokens",
+                        "rollouts", "fixed_checkpoints", "sampler", "sampling")
+    if (not all(cfg.calibration_levels for cfg, _ in arms)
+            or settings.thinking_tokens == other_settings.thinking_tokens
+            or any(getattr(settings, name) != getattr(other_settings, name) for name in matched_settings)):
+        raise ValueError("Compare two calibration runs that differ in their thinking cap")
+    rollout_keys = ("problem_id", "rollout_index", "seed", "prompt_token_ids")
+    samples = [sorted(s.shards("rollouts"), key=lambda row: (row["problem_id"], row["rollout_index"]))
+               for _, s in arms]
+    rollout_pairs = [[tuple(r[key] for key in rollout_keys) for r in rows] for rows in samples]
+    metrics = [s.read("calibration_screen.json") for _, s in arms]
+    if (rollout_pairs[0] != rollout_pairs[1]
+            or len(rollout_pairs[0]) != metrics[0]["rollouts"]
+            or metrics[0]["problem_ids"] != metrics[1]["problem_ids"]):
+        raise ValueError("Calibration arms must share all problems, prompts, and per-rollout seeds")
+    fields = ("thinking_cap", "answer_cap", "problems", "rollouts", "outcomes", "forced_answers",
+              "thinking_tokens_sampled", "answer_tokens_sampled", "generated_tokens",
+              "all_failed_problems", "eligible_primary_problems",
+              "eligible_primary_problems_per_million_tokens")
+    results = [{"run_id": s.run_id, **{key: m[key] for key in fields}} for (_, s), m in zip(arms, metrics, strict=True)]
+    results.sort(key=lambda r: r["thinking_cap"])
+    best = max(results, key=lambda r: r["eligible_primary_problems_per_million_tokens"])
+    matching_thoughts = 0
+    for left, right in zip(*samples, strict=True):
+        length = min(left["thinking_token_count"], right["thinking_token_count"])
+        matching_thoughts += left["generated_token_ids"][:length] == right["generated_token_ids"][:length]
+    result = {"paired_rollouts": len(rollout_pairs[0]), "matching_thinking_prefixes": matching_thoughts, "arms": results,
+              "selected_run": best["run_id"] if best["eligible_primary_problems"] else None}
+    for _, s in arms:
+        s.json("calibration_comparison.json", result)
+    show(result)
+
+
+@app.command()
 def extract(config: ConfigPath, run_id: RunID, dry_run: DryRun = False, max_gpu_hours: GPUHours = 1.0,
             max_generated_tokens: Tokens = 0, max_concurrency: Concurrency = 1, resume: bool = False):
     gpu("extract", config, run_id, dry_run, max_gpu_hours, max_generated_tokens, max_concurrency, resume)
@@ -178,8 +218,8 @@ def train_probes(config: ConfigPath, run_id: RunID):
     from .probes import train_probes as fit
 
     settings, store = context(config, run_id)
-    if settings.profile == "smoke":
-        raise ValueError("Smoke data is for implementation validation only")
+    if settings.profile == "smoke" or settings.calibration_levels is not None:
+        raise ValueError("Smoke and calibration runs use their development reports without fitting probes")
     require(store, 0, 1, 2, 3, 4)
     fit(settings, store)
     if settings.profile == "pilot":
@@ -251,6 +291,14 @@ def resume(config: ConfigPath, run_id: RunID, dry_run: DryRun = False, max_gpu_h
     for action, after, next_stage in (("generate", "cohort.parquet", select_cohort),
                                        ("extract", "prefix_index.parquet", None),
                                        ("regenerate", "labels.parquet", label)):
+        if action == "extract" and settings.calibration_levels is not None:
+            if not store.complete("calibration_comparison.json"):
+                show({"run_id": run_id, "calibration": "waiting_for_comparison"})
+                return
+            if store.read("calibration_comparison.json")["selected_run"] != run_id:
+                if not dry_run:
+                    report(config, run_id, publish_artifacts=True)
+                return
         if not store.complete(after):
             gpu(action, config, run_id, dry_run, max_gpu_hours, max_generated_tokens, max_concurrency, True)
             if dry_run:
@@ -260,7 +308,8 @@ def resume(config: ConfigPath, run_id: RunID, dry_run: DryRun = False, max_gpu_h
     if dry_run:
         show({"run_id": run_id, "gpu_stages": "complete"})
         return
-    train_probes(config, run_id)
+    if settings.calibration_levels is None:
+        train_probes(config, run_id)
     if settings.profile == "full":
         evaluate(config, run_id)
     report(config, run_id, publish_artifacts=True)

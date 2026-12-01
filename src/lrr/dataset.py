@@ -93,4 +93,8 @@ def selection(config, store):
         "full": [pid for key in SIZES for pid in splits[key]],
     }[config.profile]
     rows = {r["problem_id"]: r for r in store.read("problems.parquet")}
+    if config.calibration_levels is not None:
+        ids = [pid for pid in splits["train"] if rows[pid]["difficulty"] in config.calibration_levels][:24]
+        if len(ids) != 24:
+            raise ValueError("Calibration requires 24 training problems at the selected levels")
     return [rows[pid] for pid in ids]

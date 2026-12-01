@@ -58,20 +58,25 @@ class Student:
 
     @modal.method()
     def rollout_smoke(self, problem):
-        from lrr.generation import generate_group, rollout_request
+        from lrr.generation import generate_group, generation_fields, rollout_request
         from lrr.model import prompt_tokens
 
-        prompt = prompt_tokens(self.tokenizer, problem["problem"])
+        prompt = prompt_tokens(self.tokenizer, problem["problem"], self.config.prompt)
         r0 = rollout_request(self.config, problem, 0)
         r1 = rollout_request(self.config, problem, 1)
         def sample(seeds):
-            rows = generate_group(self.config, self.model, self.tokenizer, prompt, 48, seeds)
+            cap = self.config.max_new_tokens if self.config.capped else 48
+            rows = generate_group(self.config, self.model, self.tokenizer, prompt, cap, seeds)
             eos = self.model.generation_config.eos_token_id
             eos = [eos] if isinstance(eos, int) else eos
-            return [tokens for tokens, _, _ in rows], all(
-                (tokens[-1] in eos) if finish == "eos" else (len(tokens) == 48 and tokens[-1] not in eos)
-                for tokens, finish, _ in rows
-            )
+            rows = [generation_fields(self.tokenizer, row) for row in rows]
+            finish_ok = []
+            for row in rows:
+                tokens = row["generated_token_ids"]
+                used = row["answer_token_count"] if self.config.capped else len(tokens)
+                limit = self.config.answer_tokens if self.config.capped else cap
+                finish_ok.append(tokens[-1] in eos if row["finish_reason"] == "eos" else used == limit and tokens[-1] not in eos)
+            return [row["generated_token_ids"] for row in rows], all(finish_ok)
 
         seeds = [r0["seed"], r1["seed"]]
         a, finish_a = sample(seeds)
@@ -127,10 +132,10 @@ class Student:
                 retry_token_bound += repeated * token_budget * len(batch_seeds)
                 prefill += len(ids) * len(raw)
                 for index, candidate in zip(batch_indices, raw, strict=True):
-                    tokens, _, duration = candidate
-                    generated += len(tokens)
-                    generation_seconds += duration
                     row = record(index, candidate)
+                    generated += row["generated_token_count"]
+                    generation_seconds += row["generation_duration"]
+                    prefill += row.get("answer_prefill_token_count", 0)
                     if row["verification_status"] in MISSING:
                         retries += 1
                         # Re-grade the same independent sample without drawing from a different batch.
@@ -142,12 +147,13 @@ class Student:
             rows = store.read(data)
             generated = sum(row.get("generated_token_count", 0) for row in rows)
             generation_seconds = sum(row.get("generation_duration", 0) for row in rows)
-            prefill = sum(row.get("input_token_length", 0) or len(row.get("prompt_token_ids", [])) for row in rows)
+            prefill = sum((row.get("input_token_length", 0) or len(row.get("prompt_token_ids", [])))
+                          + row.get("answer_prefill_token_count", 0) for row in rows)
         elif stage in {"rollouts", "allocation_rollouts"}:
             from lrr.model import prompt_tokens
 
             problem = payload
-            prompt = prompt_tokens(self.tokenizer, problem["problem"])
+            prompt = prompt_tokens(self.tokenizer, problem["problem"], config.prompt)
             indices = list(range(config.rollouts)) if stage == "rollouts" else list(range(config.rollouts, config.rollouts + 8))
             seeds = [rollout_request(config, problem, index)["seed"] for index in indices]
             rows = samples(indices, seeds, prompt, config.max_new_tokens,

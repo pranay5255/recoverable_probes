@@ -14,7 +14,6 @@ from markdown_it import MarkdownIt
 
 from .bootstrap import reliability as reliability_summary
 from .cohorts import select
-from .config import PROMPT
 from .evaluation import reliability_data
 from .gates import gate_path, write_gate
 from .metrics import metrics
@@ -312,6 +311,15 @@ def report(config, store):
                        "observed": str(item["observed"])} for name, item in pilot_gate.get("checks", {}).items()
                       if not item["passed"]]
     budget_comparison = ""
+    if store.complete("calibration_comparison.json"):
+        comparison = store.read("calibration_comparison.json")
+        budget_comparison = (
+            "\n\n### Capped development comparison\n\n"
+            f"{comparison['paired_rollouts']} rollout pairs share their problem, prompt, and seed. "
+            f"{comparison['matching_thinking_prefixes']} pairs generated identical thinking tokens up to their shared cutoff. "
+            f"Selected run {comparison['selected_run'] or 'none'}.\n\n"
+            + table(comparison["arms"])
+        )
     if store.complete("development_truncation_evidence.json"):
         evidence = store.read("development_truncation_evidence.json")
         pairs = budget_pairs(config, store, rollouts.values())
@@ -342,7 +350,10 @@ def report(config, store):
         f"Hardware observed {sorted({r['gpu'] for r in telemetry})}.\n\n"
         f"Sampling uses {config.sampling}, native thinking mode, a {config.max_new_tokens}-token limit, "
         f"checkpoints {config.fixed_checkpoints}, and {config.continuations} continuations.\n\n"
-        f"```text\n{PROMPT}\n```\n\n"
+        + (f"The thinking cap is {config.thinking_tokens} tokens. The final-answer cap is "
+           f"{config.answer_tokens} tokens. At the thinking cap the sampler forces the final-answer phase.\n\n"
+           if config.capped else "")
+        + f"```text\n{config.prompt}\n```\n\n"
         f"Recorded configuration deviations {list(config.deviations) or 'none'}. "
         "Smoke includes completed and truncated trajectories to exercise the pipeline. Relative checkpoint analyses are retrospective.\n\n" + table(checks),
         "## B. Rollouts and selection\n\n"
@@ -356,8 +367,13 @@ def report(config, store):
         + "\n\n" + images(PRIMARY_FIGURES[:1]) + budget_comparison,
         "## C. Prefix outcomes\n\n"
         "Observed fractions estimate per-continuation probabilities from finite samples. A zero count leaves uncertainty about recovery.\n\n"
+        + (f"The calibration sampled {len(label_rows)} distinct primary prefixes. "
+           f"Recovered continuations {sum(row['recovery_s'] for row in label_rows)} of "
+           f"{sum(row['recovery_n'] for row in label_rows)} graded attempts.\n\n"
+           if config.calibration_levels is not None else "")
         + table(joint) + "\n\n"
-        + f"K=8 versus K=32 reliability, including problem-clustered confidence intervals {reliability_results}.\n\n"
+        + (f"K=8 versus K=32 reliability, including problem-clustered confidence intervals {reliability_results}.\n\n"
+           if config.calibration_levels is None else "")
         + images(PRIMARY_FIGURES[1:7]),
         "## D. Linear probes\n\n"
         "The primary comparison is P3 versus B7 at the P3 checkpoint and layer selected on validation. "
