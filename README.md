@@ -133,3 +133,11 @@ The first entrypoint exercises CUDA initialization, a fresh cache reader, rollou
 - The inference-allocation replay respects actual generated lengths and applies a common token budget. Activation prefill and probe execution are reported separately. The original-prompt comparison uses fresh independently seeded samples collected in the full profile.
 - GPU cost estimates use the configured A100-80GB rate and exclude CPU, memory, and idle billing. Modal jobs are tagged with the run hash recorded in `orchestration/`. Use `modal billing report --tag-names lrr_run --show-resources --json` to locate billed values when available. The report reads billed values from `billed_cost.json` with a completion marker. [Modal pricing](https://modal.com/pricing)
 - Known ambiguous grading cases include multi-part answers, units, unparseable reference notation, and ambiguous intervals. The verifier selects the final box or an explicit final-answer line and records unresolved parser or comparison errors. It does not adjudicate ambiguous natural-language answers.
+
+## Author
+
+[@pranay5255](https://github.com/pranay5255) on GitHub · [@pranay5255](https://x.com/pranay5255) on X
+
+## License
+
+[MIT](LICENSE)

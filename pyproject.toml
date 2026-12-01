@@ -1,6 +1,11 @@
 [project]
 name = "lrr"
 version = "0.1.0"
+description = "LRR-001: linear probes for predicting recovery from failed math reasoning"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "pranay5255" }]
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "modal==1.6.4",
@@ -21,6 +26,11 @@ dependencies = [
     "typer==0.20.0",
     "jinja2==3.1.6",
 ]
+
+[project.urls]
+Repository = "https://github.com/pranay5255/recoverable_probes"
+GitHub = "https://github.com/pranay5255"
+Twitter = "https://x.com/pranay5255"
 
 [project.optional-dependencies]
 gpu = ["torch==2.8.0", "transformers==4.57.1", "accelerate==1.11.0", "nnsight==0.5.15"]
