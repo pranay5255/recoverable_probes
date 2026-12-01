@@ -7,11 +7,15 @@ LRR-001 measures whether a linear probe of a student model's residual stream can
 Use Linux x86-64, Python 3.11, uv, an authenticated Modal workspace, and the HF CLI. Qwen3-4B and MATH-500 are public. Set `LRR_HF_SECRET` to the name of a Modal secret containing `HF_TOKEN` only if the remote container needs authenticated Hub access.
 
 ```bash
+git clone https://github.com/pranay5255/recoverable_probes.git && cd recoverable_probes
 uv python install 3.11
 uv sync --locked --extra cpu-model
 uv run --locked --extra cpu-model pytest -q -p no:cacheprovider
+uv run --locked modal setup   # once per machine; authenticates the Modal CLI
 uv run --locked lrr doctor --config configs/smoke.yaml --run-id lrr-batched-smoke
 ```
+
+`make sync`, `make test`, and `make doctor` wrap the same commands. `.env.example` lists the optional environment variables. Nothing loads `.env` automatically, so export them in your shell. `LRR_ARTIFACTS` moves the local artifact root, and `LRR_HF_SECRET` names a Modal secret. The Modal volumes `lrr-model-cache` and `lrr-experiment-data` are created on first use.
 
 The CPU-only model extra runs the small tracing and sampling tests. Local orchestration does not load the student weights. Modal builds the CUDA environment directly from `uv.lock` and caches the pinned checkpoint on `lrr-model-cache`. Per-run artifacts live under `artifacts/<run-id>` and in `lrr-experiment-data`.
 
@@ -50,12 +54,47 @@ The pinned Qwen3-1.7B fallback has a separate infrastructure profile. Qualify it
 
 Qualify `configs/smoke-capped.yaml` with run ID `lrr-capped-box-smoke`. Prepare both calibration configs with that smoke run and use `lrr resume` to generate and grade the 24 matched training problems per arm. The sampler prefills the opening box after the thinking phase. The first resume stops at the comparison. The initial draws have a combined ceiling of 307,200 generated tokens before retries.
 
+The full sequence uses the MATH-500 file downloaded in [Smoke and pilot](#smoke-and-pilot). The limits below leave headroom over each arm's ceiling. The ceiling is 96 originals plus 48 continuations at the arm's total cap, which is 1,088 or 2,112 tokens.
+
 ```bash
+SRC=/tmp/lrr-math500/test.jsonl
+
+# 1. Qualify capped generation (G0–G4)
+uv run --locked lrr prepare --config configs/smoke-capped.yaml --run-id lrr-capped-box-smoke --source $SRC
+uv run --locked lrr smoke --config configs/smoke-capped.yaml --run-id lrr-capped-box-smoke \
+  --max-gpu-hours 1 --max-generated-tokens 100000 --max-concurrency 1
+uv run --locked lrr validate --config configs/smoke-capped.yaml --run-id lrr-capped-box-smoke
+
+# 2. Generate and grade both arms; each resume stops at the comparison
+for cap in 1024 2048; do
+  uv run --locked lrr prepare --config configs/calibration-$cap.yaml --run-id lrr-capped-$cap \
+    --source $SRC --smoke-run lrr-capped-box-smoke
+  uv run --locked lrr resume --config configs/calibration-$cap.yaml --run-id lrr-capped-$cap \
+    --max-gpu-hours 2 --max-generated-tokens 400000 --max-concurrency 1
+done
+
+# 3. Rank the arms
 uv run --locked lrr compare-calibration --config configs/calibration-1024.yaml \
   --run-id lrr-capped-1024 --other-run lrr-capped-2048
+
+# 4. Resume both arms again. The selected arm runs continuations and publishes its report.
+#    The other arm publishes its report only.
+for cap in 1024 2048; do
+  uv run --locked lrr resume --config configs/calibration-$cap.yaml --run-id lrr-capped-$cap \
+    --max-gpu-hours 2 --max-generated-tokens 400000 --max-concurrency 1
+done
 ```
 
 Resume the selected run to extract up to six 256-token prefixes from distinct primary problems, generate eight continuations per prefix, and publish its development report. Token and GPU limits are cumulative within each arm. The comparison and chosen prefix IDs are recorded in `calibration_comparison.json` and `calibration_screen.json`.
+
+**Reference result.** These numbers are from the run on 2026-11-30 on an A100-SXM4-80GB. Batched sampling on a different GPU type or driver may not reproduce token-for-token.
+
+| arm | correct / incorrect / no answer | forced answers | generated tokens | all-failed problems | eligible per M tokens |
+| --- | --- | --- | --- | --- | --- |
+| `lrr-capped-1024` | 32 / 61 / 3 | 95 | 98,954 | 14 | 141.5 |
+| `lrr-capped-2048` | 47 / 46 / 3 | 80 | 190,067 | 8 | 42.1 |
+
+`compare-calibration` selected `lrr-capped-1024`. All 96 rollouts were paired, and each pair shared its thinking prefix up to the shorter thinking length. The billed Modal cost was about $0.70 for the smoke run, $1.24 for the 1,024-token arm including continuations, and $1.51 for the 2,048-token arm. Run artifacts are not committed. Regenerate them with the commands above.
 
 ## Full experiment
 
