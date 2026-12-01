@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Two small experiments on how Qwen3-4B works through math problems.">
+  <title>Can we tell which reasoning attempts will work?</title>
+  <style>
+    @font-face {
+      font-family: "DM Sans";
+      src: url("fonts/dm-sans.woff2") format("woff2");
+      font-weight: 400 800;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "Instrument Serif";
+      src: url("fonts/instrument-serif.woff2") format("woff2");
+      font-weight: 400;
+      font-display: swap;
+    }
+    :root {
+      color-scheme: light;
+      --ink: #192743;
+      --muted: #4a5870;
+      --paper: #fbfaf6;
+      --line: #dedfd9;
+      --teal: #006f60;
+      --mint: #e4f2e9;
+      --blue: #2449a4;
+      --sky: #e8eefc;
+      --display: "Instrument Serif", Georgia, "Times New Roman", serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #eaece7;
+      color: var(--ink);
+      font: 16px/1.45 "DM Sans", system-ui, sans-serif;
+    }
+    a { color: inherit; }
+    button { font: inherit; }
+    button:focus-visible, a:focus-visible { outline: 3px solid #3476cf; outline-offset: 4px; }
+    .shell { max-width: 1330px; margin: auto; padding: 0 28px; }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      min-height: 60px;
+      color: var(--muted);
+      font-size: .88rem;
+    }
+    .topbar strong { color: var(--ink); }
+    .topbar a { text-underline-offset: .22em; }
+    .slide {
+      display: grid;
+      align-content: center;
+      gap: 22px;
+      min-height: min(660px, calc(100svh - 125px));
+      margin-bottom: 22px;
+      padding: clamp(24px, 4vw, 58px);
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      background: var(--paper);
+      box-shadow: 0 18px 50px #1927430d;
+    }
+    .slide[hidden] { display: none; }
+    .slide h1, .slide h2 {
+      margin: 0;
+      font-family: var(--display);
+      font-weight: 400;
+      line-height: 1.02;
+      letter-spacing: -.025em;
+    }
+    h1 { font-size: clamp(3rem, 6.1vw, 6.35rem); max-width: 13ch; }
+    h2 { font-size: clamp(2.15rem, 4.3vw, 4.35rem); }
+    p { margin: 0; }
+    .eyebrow {
+      color: var(--teal);
+      font-size: .8rem;
+      text-transform: uppercase;
+      letter-spacing: .12em;
+      font-weight: 750;
+    }
+    .lead { max-width: 53ch; color: var(--muted); font-size: clamp(1.02rem, 1.65vw, 1.35rem); }
+    .hero {
+      grid-template-columns: minmax(0, 1.25fr) minmax(0, .85fr);
+      align-items: center;
+      gap: clamp(28px, 5vw, 75px);
+      background: #192743;
+      color: #fffdf5;
+      border-color: #192743;
+    }
+    .hero .eyebrow { color: #a7e6cb; }
+    .hero .lead { color: #dce5f6; }
+    .hero-copy { display: grid; gap: 23px; }
+    .hero-list { display: grid; gap: 14px; }
+    .hero-list article { padding: clamp(17px, 2.6vw, 32px); border-radius: 15px; background: #253755; }
+    .hero-list .eyebrow { margin-bottom: 7px; }
+    .hero-list h3 { margin: 0 0 6px; font-size: clamp(1.1rem, 1.8vw, 1.45rem); }
+    .hero-list p:last-child { color: #dce5f6; }
+    .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .step {
+      display: grid;
+      align-content: start;
+      gap: 8px;
+      min-width: 0;
+      padding: clamp(15px, 2.2vw, 27px);
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      background: #fff;
+    }
+    .step strong { font-family: var(--display); font-size: clamp(1.55rem, 3.2vw, 2.65rem); line-height: 1.08; }
+    .step p { color: var(--muted); }
+    .note {
+      padding: 13px 17px;
+      border-left: 4px solid var(--teal);
+      border-radius: 0 8px 8px 0;
+      background: var(--mint);
+      color: #224738;
+      font-size: .98rem;
+    }
+    .result-grid { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(0, .72fr); gap: 20px; align-items: center; }
+    figure {
+      margin: 0;
+      min-width: 0;
+      padding: 12px;
+      background: #fff;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+    }
+    figure img { display: block; width: 100%; height: auto; max-height: 415px; object-fit: contain; }
+    figcaption { margin-top: 8px; padding: 0 4px; font-size: .84rem; color: var(--muted); }
+    .results { display: grid; gap: 12px; }
+    .result {
+      display: grid;
+      gap: 4px;
+      padding: 13px 16px;
+      background: var(--sky);
+      border-radius: 13px;
+    }
+    .result strong {
+      font-family: var(--display);
+      line-height: 1;
+      font-size: clamp(1.6rem, 3vw, 2.6rem);
+      color: var(--blue);
+    }
+    .result span { font-size: .92rem; color: var(--muted); }
+    .recovery .result { background: var(--mint); }
+    .recovery .result strong { color: var(--teal); }
+    .end .result-grid { grid-template-columns: minmax(0, 1.65fr) minmax(0, .8fr); gap: 18px; }
+    .end .results p { color: var(--muted); }
+    .end .results p strong { color: var(--ink); }
+    .controls {
+      display: none;
+      justify-content: space-between;
+      align-items: center;
+      min-height: 53px;
+      gap: 13px;
+      padding-bottom: 12px;
+    }
+    .enhanced .slide { margin-bottom: 8px; }
+    .enhanced .controls { display: flex; }
+    .actions, .progress, .steps-indicator { display: flex; align-items: center; gap: 8px; }
+    .progress { gap: 12px; }
+    .controls button {
+      min-width: 42px;
+      min-height: 42px;
+      cursor: pointer;
+      border: 1px solid #c5ccca;
+      border-radius: 9px;
+      color: var(--ink);
+      background: var(--paper);
+    }
+    .controls button:disabled { opacity: .43; cursor: default; }
+    .controls .next { color: #fff; background: var(--ink); border-color: var(--ink); }
+    .controls .next, .controls .previous { padding: 0 13px; }
+    .arrow {
+      display: inline-block;
+      width: .48em;
+      height: .48em;
+      border: solid currentColor;
+      border-width: 1.5px 1.5px 0 0;
+      vertical-align: .12em;
+      transform: rotate(45deg);
+    }
+    .previous .arrow { transform: rotate(225deg); }
+    .steps-indicator button { min-width: 30px; min-height: 34px; font-size: .86rem; }
+    .steps-indicator button[aria-current="true"] { background: var(--teal); border-color: var(--teal); color: #fff; }
+    .count { color: var(--muted); font-size: .9rem; white-space: nowrap; }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    @media (min-width: 761px) and (max-height: 800px) {
+      .slide { gap: 14px; padding-block: 25px; }
+      figure img { max-height: min(358px, 50svh); }
+    }
+    @media (max-width: 760px) {
+      .shell { padding: 0 12px; }
+      .topbar { min-height: 46px; }
+      .slide { gap: 16px; border-radius: 17px; }
+      .hero, .result-grid, .end .result-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+      .hero-copy { gap: 14px; }
+      .hero h1 { font-size: clamp(2.65rem, 10.5vw, 4.5rem); }
+      .steps { grid-template-columns: minmax(0, 1fr); gap: 9px; }
+      .step { gap: 4px; }
+      .controls { flex-wrap: wrap; gap: 8px; }
+      .count { display: none; }
+      .steps-indicator { gap: 4px; }
+      .steps-indicator button { min-width: 23px; }
+      .controls .next, .controls .previous { min-width: 34px; padding: 0 8px; }
+      .control-text { display: none; }
+    }
+    @media print {
+      @page { size: landscape; margin: 0.3in; }
+      body { background: #fff; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+      .shell { max-width: none; padding: 0; }
+      .topbar, .enhanced .controls { display: none; }
+      .slide, .slide[hidden] {
+        display: grid !important;
+        margin: 0 !important;
+        min-height: 6in;
+        padding: .3in;
+        box-shadow: none;
+        break-inside: avoid;
+      }
+      .slide + .slide { break-before: page; }
+      figure img { max-height: 3.35in; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <strong>Reasoning and recovery</strong>
+      <a href="https://github.com/pranay5255/recoverable_probes">Repository</a>
+    </header>
+
+    <main id="deck" aria-label="Six-slide research summary">
+      <section class="slide hero" id="slide-1" aria-labelledby="heading-1">
+        <div class="hero-copy">
+          <p class="eyebrow">Two experiments with Qwen3-4B</p>
+          <h1 id="heading-1">Can we tell which reasoning attempts will work?</h1>
+          <p class="lead">We took snapshots of the model while it worked through math problems. Then we asked two questions about what happens next.</p>
+        </div>
+        <div class="hero-list">
+          <article>
+            <p class="eyebrow">Experiment 1</p>
+            <h3>Predict one ending</h3>
+            <p>Will this particular attempt get the right answer?</p>
+          </article>
+          <article>
+            <p class="eyebrow">Experiment 2</p>
+            <h3>Replay a starting point</h3>
+            <p>If we pick up the same unfinished attempt again, how often does it succeed?</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="slide" id="slide-2" aria-labelledby="heading-2">
+        <p class="eyebrow">Experiment 1 · Setup</p>
+        <h2 id="heading-2">Can a snapshot predict the ending?</h2>
+        <p class="lead">A snapshot is a set of numbers from inside the model at one point in its reasoning.</p>
+        <div class="steps">
+          <div class="step"><strong>86 attempts</strong><p>We kept attempts from 23 problems that reached both snapshot points and gave a clear answer.</p></div>
+          <div class="step"><strong>256 and 1,536</strong><p>We captured an early and a late snapshot. These are counts of tokens, the small pieces of text the model writes.</p></div>
+          <div class="step"><strong>40 right, 46 wrong</strong><p>A simple predictor learned from the final answers. We tested it on problems left out of training.</p></div>
+        </div>
+      </section>
+
+      <section class="slide" id="slide-3" aria-labelledby="heading-3">
+        <p class="eyebrow">Experiment 1 · Result</p>
+        <h2 id="heading-3">The late snapshot showed a hint</h2>
+        <div class="result-grid">
+          <figure>
+            <img src="plots/7_layer_sweep_auroc.png" width="1335" height="918"
+                 alt="Ranking scores across the model's 36 layers. The best early score is 0.589. The best late score is 0.695 at layer 14.">
+            <figcaption>Each dot is one part of the model. Higher means the predictor more often ranks a correct attempt above a wrong one. Gray shows what happens after mixing up which attempts were correct. <a href="plots/7_layer_sweep_auroc.png" target="_blank" rel="noopener">Full-size plot</a></figcaption>
+          </figure>
+          <div class="results">
+            <div class="result"><strong>59%</strong><span>Best early ranking score</span></div>
+            <div class="result"><strong>69%</strong><span>Best late ranking score</span></div>
+            <p class="note">These were the best scores among many checks. The late result needs a repeat on new problems.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="slide" id="slide-4" aria-labelledby="heading-4">
+        <p class="eyebrow">Experiment 2 · Setup</p>
+        <h2 id="heading-4">What happens if we replay the same start?</h2>
+        <div class="steps">
+          <div class="step"><strong>6 problems</strong><p>We chose problems where all four short attempts failed, and more thinking helped some attempts solve them.</p></div>
+          <div class="step"><strong>2 attempts each</strong><p>For each problem we kept one that switched to a correct answer and one that stayed wrong.</p></div>
+          <div class="step"><strong>8 replays per start</strong><p>We restarted from the exact text at tokens 256, 512, and 1,536. Each replay got up to 1,792 more thinking tokens and 64 for the answer.</p></div>
+        </div>
+        <p class="note"><strong>288 replays total.</strong> If three replays solved the problem, that starting point recovered three times out of eight.</p>
+      </section>
+
+      <section class="slide recovery" id="slide-5" aria-labelledby="heading-5">
+        <p class="eyebrow">Experiment 2 · What the model did</p>
+        <h2 id="heading-5">More replays succeeded from later starts</h2>
+        <div class="result-grid">
+          <figure>
+            <img src="plots/1_recovery_by_checkpoint.png" width="922" height="580"
+                 alt="At tokens 256, 512, and 1536, the switched group gets 18, 29, and 40 correct out of 48. The stayed-wrong group gets 24, 23, and 26 out of 48.">
+            <figcaption>Green shows attempts that had switched to correct with more thinking. Purple shows attempts that had stayed wrong. Faint lines show individual problems. <a href="plots/1_recovery_by_checkpoint.png" target="_blank" rel="noopener">Full-size plot</a></figcaption>
+          </figure>
+          <div class="results" aria-label="Correct replays across both groups">
+            <div class="result"><strong>42 / 96</strong><span>Correct from token 256</span></div>
+            <div class="result"><strong>52 / 96</strong><span>Correct from token 512</span></div>
+            <div class="result"><strong>66 / 96</strong><span>Correct from token 1,536</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="slide end" id="slide-6" aria-labelledby="heading-6">
+        <p class="eyebrow">Experiment 2 · Could we predict it?</p>
+        <h2 id="heading-6">Recovery is measurable. Prediction is still uncertain.</h2>
+        <div class="result-grid">
+          <figure>
+            <img src="plots/4_recovery_probe_logloss.png" width="1485" height="566"
+                 alt="In nine comparisons across three token positions and three layers, adding the reasoning snapshot increases forecast error.">
+            <figcaption>Lower means a better probability forecast. Blue uses the question and simple clues from the attempt. Orange adds the reasoning snapshot. <a href="plots/4_recovery_probe_logloss.png" target="_blank" rel="noopener">Full-size plot</a></figcaption>
+          </figure>
+          <div class="results">
+            <p>Adding the snapshot gave worse probability forecasts in <strong>all nine settings</strong> in this check.</p>
+            <p>Against shuffled answers, the best signs were <strong>4 of 4</strong> pairs at token 256 and <strong>5 of 6</strong> at token 512 with smaller snapshots. Too few to draw a firm conclusion.</p>
+          </div>
+        </div>
+        <p class="note"><strong>Next.</strong> Pick one setting in advance and test it on more problems.</p>
+      </section>
+    </main>
+
+    <nav class="controls" aria-label="Slideshow navigation">
+      <div class="progress">
+        <span class="count" id="position"></span>
+        <div class="steps-indicator" id="slide-buttons"></div>
+      </div>
+      <div class="actions">
+        <button type="button" class="previous" id="previous" aria-label="Previous slide">
+          <span class="arrow" aria-hidden="true"></span> <span class="control-text">Previous</span>
+        </button>
+        <button type="button" class="next" id="next" aria-label="Next slide">
+          <span class="control-text">Next</span> <span class="arrow" aria-hidden="true"></span>
+        </button>
+      </div>
+    </nav>
+    <p class="sr-only" id="announcement" aria-live="polite"></p>
+  </div>
+
+  <script>
+    const slides = [...document.querySelectorAll(".slide")];
+    const previous = document.getElementById("previous");
+    const next = document.getElementById("next");
+    const position = document.getElementById("position");
+    const announcement = document.getElementById("announcement");
+    const slideButtons = document.getElementById("slide-buttons");
+    let active = 0;
+
+    const buttons = slides.map((slide, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = index + 1;
+      button.setAttribute("aria-label", `Go to slide ${index + 1}`);
+      button.addEventListener("click", () => showSlide(index));
+      slideButtons.append(button);
+      return button;
+    });
+
+    function showSlide(index, updateHash = true) {
+      active = Math.max(0, Math.min(slides.length - 1, index));
+      slides.forEach((slide, i) => { slide.hidden = i !== active; });
+      buttons.forEach((button, i) => {
+        if (i === active) button.setAttribute("aria-current", "true");
+        else button.removeAttribute("aria-current");
+      });
+      previous.disabled = active === 0;
+      next.disabled = active === slides.length - 1;
+      position.textContent = `${active + 1} of ${slides.length}`;
+      announcement.textContent = `Slide ${position.textContent}. ${slides[active].querySelector("h1, h2").textContent}`;
+      if (updateHash) history.replaceState(null, "", `#${slides[active].id}`);
+      window.scrollTo(0, 0);
+    }
+
+    function fromHash() {
+      const index = slides.findIndex(slide => `#${slide.id}` === location.hash);
+      showSlide(index < 0 ? 0 : index, false);
+    }
+
+    previous.addEventListener("click", () => showSlide(active - 1));
+    next.addEventListener("click", () => showSlide(active + 1));
+    window.addEventListener("hashchange", fromHash);
+    document.addEventListener("keydown", event => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const destination = { ArrowLeft: active - 1, ArrowRight: active + 1, Home: 0, End: slides.length - 1 }[event.key];
+      if (destination === undefined) return;
+      event.preventDefault();
+      showSlide(destination);
+    });
+    document.body.classList.add("enhanced");
+    fromHash();
+  </script>
+</body>
+</html>
