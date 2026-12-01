@@ -311,7 +311,7 @@
           <figure>
             <img src="plots/1_recovery_by_checkpoint.png" width="922" height="580"
                  alt="At tokens 256, 512, and 1536, the switched group gets 18, 29, and 40 correct out of 48. The stayed-wrong group gets 24, 23, and 26 out of 48.">
-            <figcaption>Green shows attempts that had switched to correct with more thinking. Purple shows attempts that had stayed wrong. Faint lines show individual problems. <a href="plots/1_recovery_by_checkpoint.png" target="_blank" rel="noopener">Full-size plot</a></figcaption>
+            <figcaption>Green shows attempts that had switched to correct with more thinking. This group accounted for almost all the gain. Purple shows attempts that had stayed wrong. <a href="plots/1_recovery_by_checkpoint.png" target="_blank" rel="noopener">Full-size plot</a></figcaption>
           </figure>
           <div class="results" aria-label="Correct replays across both groups">
             <div class="result"><strong>42 / 96</strong><span>Correct from token 256</span></div>
@@ -332,7 +332,7 @@
           </figure>
           <div class="results">
             <p>Adding the snapshot gave worse probability forecasts in <strong>all nine settings</strong> in this check.</p>
-            <p>Against shuffled answers, the best signs were <strong>4 of 4</strong> pairs at token 256 and <strong>5 of 6</strong> at token 512 with smaller snapshots. Too few to draw a firm conclusion.</p>
+            <p>In the best checks, the predictor picked the better start on <strong>4 of 4</strong> problems at token 256 and <strong>5 of 6</strong> at token 512 with compressed snapshots. Both beat scores from shuffled replay results. The sample was small.</p>
           </div>
         </div>
         <p class="note"><strong>Next.</strong> Pick one setting in advance and test it on more problems.</p>
